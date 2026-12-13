@@ -7,7 +7,7 @@ import dailyQuestions from '../../packages/shared/src/constants/dailyQuestions.t
 const { getQuestionByDate } = dailyQuestions;
 const env = name => ({ REVIEW_ANSWER_DEVICE_ID: '00000000-0000-4000-8000-000000000001', REVIEW_REPLY_DEVICE_ID: '00000000-0000-4000-8000-000000000002', OPENAI_API_KEY: 'test-only' })[name];
 const generated = { answer: '따뜻한 차를 마시며 잠깐 쉬고 싶어요.', reply: '잠깐의 여유가 큰 힘이 되겠네요.' };
-const now = new Date('2026-10-01T21:00:00Z'); // Oct 2 06:00 KST
+const now = new Date('2026-10-01T20:53:00Z'); // Oct 2 05:53 KST
 function mockDatabase(latest = '2026-10-01') {
   const answers = new Map();
   const replies = new Map();
@@ -28,7 +28,7 @@ function mockDatabase(latest = '2026-10-01') {
   return { db, answers, replies, writes };
 }
 
-test('6am prepares the KST calendar date and currently visible broadcast date with matching questions', async () => {
+test('05:53 KST prepares the local calendar date and visible broadcast date with matching questions', async () => {
   const state = mockDatabase();
   const questions = [];
   const generate = async question => { questions.push(question); return generated; };
@@ -170,21 +170,43 @@ test('database errors identify the failing operation without exposing content or
 });
 
 
-test('daily batch fills ten stable authors, keeps one reply, and resumes without extra generation', async () => {
+function mockBatchDatabase(latest = '2026-10-02') {
   const rows = new Map();
+  const replies = new Map();
   const writes = [];
   const db = async (route, options) => {
-    if (route.startsWith('horoscopes?')) return [{ date: '2026-10-02' }];
+    if (route.startsWith('horoscopes?')) return [{ date: latest }];
     if (route.startsWith('community_bans?')) return [];
-    if (options) {
-      writes.push(options.body);
-      if (route.startsWith('question_answers?')) rows.set(options.body.device_id, { id: options.body.device_id, body: options.body.body });
-      else rows.set('reply', { id: 'reply' });
+    const params = new URLSearchParams(route.split('?')[1]);
+    const { body } = options ?? {};
+    if (body) writes.push(body);
+    if (route.startsWith('question_answer_replies?')) {
+      if (body) {
+        replies.set(body.answer_id, { id: 'reply' });
+        return null;
+      }
+      const reply = replies.get(params.get('answer_id').slice(3));
+      return reply ? [reply] : [];
+    }
+    if (body) {
+      const id = `${body.question_date}:${body.device_id}`;
+      rows.set(id, { id, ...body });
       return null;
     }
-    const key = route.startsWith('question_answers?') ? route.match(/device_id=eq\.([^&]+)/)[1] : 'reply';
-    return rows.has(key) ? [rows.get(key)] : [];
+    const date = params.get('question_date').slice(3);
+    const authors = params.get('device_id');
+    if (authors.startsWith('in.(')) {
+      const ids = authors.slice(4, -1).split(',');
+      return [...rows.values()].filter(row => row.question_date === date && ids.includes(row.device_id) && !row.hidden_at);
+    }
+    const answer = rows.get(`${date}:${authors.slice(3)}`);
+    return answer ? [answer] : [];
   };
+  return { db, rows, writes };
+}
+
+test('daily batch fills ten stable authors, keeps one reply, and resumes without extra generation', async () => {
+  const { db, rows, writes } = mockBatchDatabase();
   let calls = 0;
   const generate = async () => ({ answer: `오늘은 다른 음식 ${++calls} 먹고 싶음`, reply: '좋지ㅋㅋ' });
   await seedTenAnswers(db, env, generate, now);
@@ -196,20 +218,67 @@ test('daily batch fills ten stable authors, keeps one reply, and resumes without
   assert.equal(calls, 10);
   assert.equal(writes.length, 11);
   const removed = writes[5].device_id;
-  rows.delete(removed);
-  await seedTenAnswers(db, env, generate, now);
+  const laterAnswer = writes[6].body;
+  rows.delete(`2026-10-02:${removed}`);
+  let submittedDuplicate = false;
+  await seedTenAnswers(db, env, async (question, existing, config, request, variation) => {
+    assert.ok(variation.avoidRepeating.includes(laterAnswer));
+    if (!submittedDuplicate) {
+      submittedDuplicate = true;
+      return { ...generated, answer: laterAnswer };
+    }
+    return generate();
+  }, now);
+  assert.ok(submittedDuplicate);
   assert.equal(calls, 11);
+  assert.equal(writes.length, 12);
   assert.equal(writes.at(-1).device_id, removed);
+  assert.notEqual(writes.at(-1).body, laterAnswer);
 });
 
-test('ten-answer dry run validates all slots without writing and duplicate output is bounded', async () => {
-  const state = mockDatabase('2026-10-02');
+test('ten-answer dry run validates all slots without writing', async () => {
+  const state = mockBatchDatabase();
   let calls = 0;
   await seedTenAnswers(state.db, env, async () => ({ ...generated, answer: `오늘 할 일 ${++calls} 생각중` }), now, true);
   assert.equal(calls, 10);
   assert.equal(state.writes.length, 0);
-  calls = 0;
-  await assert.rejects(seedTenAnswers(state.db, env, async () => { calls++; return { ...generated }; }, now, true), /duplicate/);
-  assert.equal(calls, 4);
-  assert.equal(state.writes.length, 0);
+});
+
+test('batch skips a repeatedly duplicated answer and accepts the same text on a different date', async () => {
+  const { db, writes } = mockBatchDatabase('2026-10-01');
+  const todayQuestion = getQuestionByDate('2026-10-02');
+  let duplicateAttempts = 0;
+  let styleOfFirstAuthor;
+  let styleOfSecondAuthor;
+  const summary = await seedTenAnswers(db, env, async (question, existing, config, request, variation) => {
+    styleOfFirstAuthor ??= variation.style;
+    if (variation.style === styleOfFirstAuthor) {
+      assert.deepEqual(variation.avoidRepeating, []);
+      return generated;
+    }
+    styleOfSecondAuthor ??= variation.style;
+    if (variation.style === styleOfSecondAuthor && question === todayQuestion) {
+      duplicateAttempts++;
+      return { ...generated, answer: ` ${generated.answer} ` };
+    }
+    return { ...generated, answer: `${variation.style}로 대답할게요.` };
+  }, now);
+  assert.equal(duplicateAttempts, 3);
+  assert.deepEqual(summary, [
+    { date: '2026-10-02', generatedAnswers: 9, generatedReplies: 1, skippedDuplicates: 1 },
+    { date: '2026-10-01', generatedAnswers: 10, generatedReplies: 1, skippedDuplicates: 0 },
+  ]);
+  assert.deepEqual(writes.filter(row => row.body === generated.answer).map(row => row.question_date), ['2026-10-02', '2026-10-01']);
+  assert.equal(writes.length, 21);
+});
+
+test('batch propagates generation and database failures', async () => {
+  const { db, writes } = mockBatchDatabase();
+  await assert.rejects(seedTenAnswers(db, env, async () => { throw new Error('AI request failed (429)'); }, now), /429/);
+  const failWriting = async (route, options) => {
+    if (options?.method === 'POST') throw new Error('Database POST question_answers failed (503)');
+    return db(route, options);
+  };
+  await assert.rejects(seedTenAnswers(failWriting, env, async () => generated, now), /503/);
+  assert.equal(writes.length, 0);
 });
