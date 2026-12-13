@@ -1,28 +1,115 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "fs";
-import { resolve } from "path";
 import * as cheerio from "cheerio";
 import { parse } from "./parser";
 import type { GogoEntry } from "./parser";
 
-// gogo_sample.html — 프로젝트 루트에서 한 수준 위 backend/ 기준:
-// backend/src/gogo/parser.test.ts → ../../../ = ohaasa/
-const FIXTURE_HTML = readFileSync(
-  resolve(__dirname, "../../../gogo_sample.html"),
-  "utf-8"
-);
+// 순위 목록과 본문 순서를 다르게 만들어 data-label과 id가 올바르게 연결되는지 확인한다.
+const FIXTURE_RANK_ORDER = [
+  "futago",
+  "sisi",
+  "otome",
+  "ousi",
+  "tenbin",
+  "sasori",
+  "ohitsuji",
+  "ite",
+  "yagi",
+  "mizugame",
+  "uo",
+  "kani",
+];
 
-// 2026-05-15 샘플 기반으로 HTML을 직접 확인해 작성한 기대값
+const FIXTURE_SIGNS = [
+  ["ohitsuji", "ゴールド", "コスメ", [4, 2, 4, 3], "朝は散歩に出かけよう。"],
+  ["ousi", "グレー", "写真", [5, 4, 3, 4], "机の上を片づけてみよう。"],
+  ["futago", "黒", "アイピロー", [5, 5, 5, 4]],
+  ["kani", "紫", "ノート", [2, 1, 3, 2]],
+  ["sisi", "赤", "時計", [3, 4, 2, 5]],
+  ["otome", "白", "ハンカチ", [4, 5, 3, 2]],
+  ["tenbin", "青", "傘", [2, 3, 4, 5]],
+  ["sasori", "緑", "手帳", [1, 2, 3, 4]],
+  ["ite", "黄色", "ペン", [2, 4, 3, 5]],
+  ["yagi", "茶色", "マグカップ", [3, 2, 5, 4]],
+  ["mizugame", "銀", "文庫本", [5, 3, 4, 2]],
+  ["uo", "ピンク", "靴下", [4, 3, 2, 1]],
+] as const;
+
+const SCORE_CATEGORIES = ["money", "love", "work", "health"];
+const FIXTURE_HTML = `
+  <section class="rank-area">
+    <h2 class="ttl-area">5月15日(Fri)の占い</h2>
+    <ol class="rank-box">
+      ${FIXTURE_RANK_ORDER.map(
+        (id, i) => `
+        <li><a data-label="${id}" href="#${id}"><img class="rank" src="./rank-${i + 1}.png"></a></li>
+      `,
+      ).join("")}
+    </ol>
+  </section>
+  ${FIXTURE_SIGNS.map(
+    ([id, color, item, scores, advice = "休憩を取りながら進めよう。"]) => `
+    <section id="${id}">
+      <div class="read-area">
+        <p class="read"> ${advice} </p>
+        <p><span class="lucky-color-txt">ラッキーカラー</span>: ${color}</p>
+        <p><span class="key-txt">ラッキーアイテム</span>: ${item}</p>
+      </div>
+      <div class="number-one-box">
+        ${SCORE_CATEGORIES.map(
+          (category, i) => `
+          <div class="lucky-${category}">
+            <div class="lucky-box">${`<img class="icon-${category}" src="./${category}.png">`.repeat(scores[i])}</div>
+          </div>
+        `,
+        ).join("")}
+      </div>
+    </section>
+  `,
+  ).join("")}
+`;
+
 const SAMPLE_EXPECTED: Record<string, Partial<GogoEntry>> = {
-  aries:  { rank: 7,  lucky_color: "ゴールド",  lucky_item: "コスメ",       money_score: 4, love_score: 2, work_score: 4, health_score: 3 },
-  taurus: { rank: 4,  lucky_color: "グレー",    lucky_item: "写真",          money_score: 5, love_score: 4, work_score: 3, health_score: 4 },
-  gemini: { rank: 1,  lucky_color: "黒",        lucky_item: "アイピロー",    money_score: 5, love_score: 5, work_score: 5, health_score: 4 },
-  cancer: { rank: 12, lucky_color: "紫",        lucky_item: "デパ地下",      money_score: 2, love_score: 1, work_score: 3, health_score: 2 },
+  aries: {
+    rank: 7,
+    lucky_color: "ゴールド",
+    lucky_item: "コスメ",
+    money_score: 4,
+    love_score: 2,
+    work_score: 4,
+    health_score: 3,
+  },
+  taurus: {
+    rank: 4,
+    lucky_color: "グレー",
+    lucky_item: "写真",
+    money_score: 5,
+    love_score: 4,
+    work_score: 3,
+    health_score: 4,
+  },
+  gemini: {
+    rank: 1,
+    lucky_color: "黒",
+    lucky_item: "アイピロー",
+    money_score: 5,
+    love_score: 5,
+    work_score: 5,
+    health_score: 4,
+  },
+  cancer: {
+    rank: 12,
+    lucky_color: "紫",
+    lucky_item: "ノート",
+    money_score: 2,
+    love_score: 1,
+    work_score: 3,
+    health_score: 2,
+  },
 };
 
 const SAMPLE_ADVICE: Record<string, string> = {
-  aries:  "恋愛では不発に終わる暗示。力を入れると空回りしがちなので、しばらくは控えて。仕事ではやりたかった業務のオファーが。",
-  taurus: "お金に関する直感力がバッチリ。買い物や投資で満足できる結果が。仕事では思いがけない誘いを受けてビックリ。",
+  aries: "朝は散歩に出かけよう。",
+  taurus: "机の上を片づけてみよう。",
 };
 
 function bySign(entries: GogoEntry[], sign: string): GogoEntry {
@@ -36,7 +123,6 @@ function bySign(entries: GogoEntry[], sign: string): GogoEntry {
 // ============================================================
 
 describe("gogo parse()", () => {
-
   // ----------------------------------------------------------
   // 1. 결과 구조
   // ----------------------------------------------------------
@@ -80,8 +166,18 @@ describe("gogo parse()", () => {
       const { entries } = parse(FIXTURE_HTML, 2026);
       const signs = entries.map((e) => e.zodiac_sign).sort();
       expect(signs).toEqual([
-        "aquarius", "aries", "cancer", "capricorn", "gemini",
-        "leo", "libra", "pisces", "sagittarius", "scorpio", "taurus", "virgo",
+        "aquarius",
+        "aries",
+        "cancer",
+        "capricorn",
+        "gemini",
+        "leo",
+        "libra",
+        "pisces",
+        "sagittarius",
+        "scorpio",
+        "taurus",
+        "virgo",
       ]);
     });
 
@@ -98,14 +194,36 @@ describe("gogo parse()", () => {
     it("모든 score가 1-6 범위 내에 있다", () => {
       const { entries } = parse(FIXTURE_HTML, 2026);
       for (const e of entries) {
-        expect(e.money_score,  `${e.zodiac_sign}.money_score`).toBeGreaterThanOrEqual(1);
-        expect(e.money_score,  `${e.zodiac_sign}.money_score`).toBeLessThanOrEqual(6);
-        expect(e.love_score,   `${e.zodiac_sign}.love_score`).toBeGreaterThanOrEqual(1);
-        expect(e.love_score,   `${e.zodiac_sign}.love_score`).toBeLessThanOrEqual(6);
-        expect(e.work_score,   `${e.zodiac_sign}.work_score`).toBeGreaterThanOrEqual(1);
-        expect(e.work_score,   `${e.zodiac_sign}.work_score`).toBeLessThanOrEqual(6);
-        expect(e.health_score, `${e.zodiac_sign}.health_score`).toBeGreaterThanOrEqual(1);
-        expect(e.health_score, `${e.zodiac_sign}.health_score`).toBeLessThanOrEqual(6);
+        expect(
+          e.money_score,
+          `${e.zodiac_sign}.money_score`,
+        ).toBeGreaterThanOrEqual(1);
+        expect(
+          e.money_score,
+          `${e.zodiac_sign}.money_score`,
+        ).toBeLessThanOrEqual(6);
+        expect(
+          e.love_score,
+          `${e.zodiac_sign}.love_score`,
+        ).toBeGreaterThanOrEqual(1);
+        expect(e.love_score, `${e.zodiac_sign}.love_score`).toBeLessThanOrEqual(
+          6,
+        );
+        expect(
+          e.work_score,
+          `${e.zodiac_sign}.work_score`,
+        ).toBeGreaterThanOrEqual(1);
+        expect(e.work_score, `${e.zodiac_sign}.work_score`).toBeLessThanOrEqual(
+          6,
+        );
+        expect(
+          e.health_score,
+          `${e.zodiac_sign}.health_score`,
+        ).toBeGreaterThanOrEqual(1);
+        expect(
+          e.health_score,
+          `${e.zodiac_sign}.health_score`,
+        ).toBeLessThanOrEqual(6);
       }
     });
 
@@ -126,7 +244,7 @@ describe("gogo parse()", () => {
       const { entries } = parse(FIXTURE_HTML, 2026);
       for (const e of entries) {
         expect(e.lucky_color, `${e.zodiac_sign}.lucky_color`).toBeTruthy();
-        expect(e.lucky_item,  `${e.zodiac_sign}.lucky_item`).toBeTruthy();
+        expect(e.lucky_item, `${e.zodiac_sign}.lucky_item`).toBeTruthy();
       }
     });
 
@@ -153,7 +271,7 @@ describe("gogo parse()", () => {
   });
 
   // ----------------------------------------------------------
-  // 4. 샘플 데이터 검증 (HTML에서 직접 확인한 값)
+  // 4. 샘플 데이터 검증
   // ----------------------------------------------------------
   describe("sample data assertions", () => {
     for (const [sign, expected] of Object.entries(SAMPLE_EXPECTED)) {
@@ -208,12 +326,37 @@ describe("gogo parse()", () => {
   describe("invalid HTML errors", () => {
     it("ttl-area 날짜가 없으면 에러를 던진다", () => {
       const badHtml = FIXTURE_HTML.replace(/\d{1,2}月\d{1,2}日/, "");
-      expect(() => parse(badHtml, 2026)).toThrow("[gogo-parser]");
+      expect(() => parse(badHtml, 2026)).toThrow(
+        "Cannot parse date from ttl-area",
+      );
     });
 
     it("#ohitsuji 요소가 없으면 에러를 던진다", () => {
-      const badHtml = FIXTURE_HTML.replace(/id="ohitsuji"/, 'id="ohitsuji-removed"');
-      expect(() => parse(badHtml, 2026)).toThrow("[gogo-parser]");
+      const badHtml = FIXTURE_HTML.replace(
+        /id="ohitsuji"/,
+        'id="ohitsuji-removed"',
+      );
+      expect(() => parse(badHtml, 2026)).toThrow(
+        "Missing seiza-box: #ohitsuji",
+      );
+    });
+
+    it("순위 목록에서 별자리 하나가 빠지면 에러를 던진다", () => {
+      const $ = cheerio.load(FIXTURE_HTML);
+      $(".rank-box li").first().remove();
+      expect(() => parse($.html(), 2026)).toThrow(
+        "Expected 12 entries in rank-box, got 11",
+      );
+    });
+
+    it.each([0, 7])("점수가 %i이면 에러를 던진다", (score) => {
+      const $ = cheerio.load(FIXTURE_HTML);
+      $("#ohitsuji .lucky-money .lucky-box").html(
+        '<img class="icon-money" src="./money.png">'.repeat(score),
+      );
+      expect(() => parse($.html(), 2026)).toThrow(
+        `Invalid money score for #ohitsuji: ${score}`,
+      );
     });
   });
 });
