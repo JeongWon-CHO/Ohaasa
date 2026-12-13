@@ -1,7 +1,7 @@
 name: Prepare community AI examples
 on:
   schedule:
-    - cron: '0 21 * * *' # KST/JST 06:00; GitHub schedule can be delayed.
+    - cron: '53 20 * * *' # KST/JST 05:53; GitHub schedule can be delayed.
   workflow_dispatch:
     inputs:
       dry_run:
