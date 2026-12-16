@@ -1,9 +1,17 @@
 version = 0.1
 
-[default.deploy.parameters]
+[scheduler.deploy.parameters]
 stack_name = "ohaasa-scheduler"
 resolve_s3 = true
 capabilities = "CAPABILITY_IAM"
 confirm_changeset = true
 region = "ap-northeast-2"
-parameter_overrides = "ApplicationSecretsArn=REPLACE_WITH_SECRET_ARN OpenAIModel=gpt-4o"
+parameter_overrides = "ApplicationSecretsArn=REPLACE_WITH_SECRET_ARN OpenAIModel=gpt-4o CrawlScheduleState=REPLACE_CRAWL_STATE NotificationScheduleState=REPLACE_NOTIFICATION_STATE"
+
+[broadcast.deploy.parameters]
+stack_name = "ohaasa-broadcast-collector"
+resolve_s3 = true
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+region = "ap-northeast-2"
+parameter_overrides = "ApplicationSecretsArn=REPLACE_WITH_SECRET_ARN OpenAIModel=gpt-4o BroadcastScheduleState=REPLACE_BROADCAST_STATE"
