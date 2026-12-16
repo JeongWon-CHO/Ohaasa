@@ -161,13 +161,10 @@ export function BoardingPassNoteInput({
                   )}
                 </View>
 
-                {/* 힌트 or 기록 미리보기 */}
-                {hasNote ? (
+                {hasNote && (
                   <Text style={styles.notePreview} numberOfLines={1}>
                     &quot;{value}&quot;
                   </Text>
-                ) : (
-                  <Text style={styles.tapHint}>탭하여 오늘을 기록해요 →</Text>
                 )}
               </View>
 
@@ -249,6 +246,16 @@ export function BoardingPassNoteInput({
           </View>
         </Animated.View>
       </View>
+
+      {!hasNote && !isFlipped && (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => flip(true)}
+          style={styles.hintButton}
+        >
+          <Text style={styles.tapHint}>탭하여 오늘을 기록해요 →</Text>
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -340,12 +347,17 @@ const styles = StyleSheet.create({
     fontStyle: "italic",
     lineHeight: 16,
   },
+  hintButton: {
+    alignSelf: "center",
+    justifyContent: "center",
+    minHeight: 44,
+  },
   tapHint: {
-    fontSize: 10,
-    fontFamily: "NotoSansKR_300Light",
+    textAlign: "center",
+    fontSize: 13,
+    fontFamily: "NotoSansKR_500Medium",
     color: colors.textSoft,
-    letterSpacing: 0.3,
-    lineHeight: 16,
+    lineHeight: 20,
   },
 
   // 스텁
