@@ -56,6 +56,10 @@ for stack in ohaasa-scheduler ohaasa-broadcast-collector; do
 done
 ```
 
+Python 3.11 이상과 AWS CLI v2가 필요하다. 아래 검사와 배포 명령을 한 묶음으로 실행한다.
+검사는 CloudFormation 파라미터만 읽으며 조회 실패, 설정 누락, 값 불일치 시 배포를 중단한다.
+예약 자체의 수동 변경은 위 EventBridge 대조로 확인한다.
+
 한 번에 한 스택만 업데이트한다. 변경 세트에서 대상 스택, 함수 목록, 예약 상태를 확인한다.
 예상하지 않은 삭제·교체 또는 다른 스택 리소스가 보이면 승인을 거부한다.
 기본 스택 검증이 끝난 뒤 방송 스택을 진행한다.
@@ -63,6 +67,7 @@ done
 ### 기본 스택
 
 ```sh
+python3 scripts/check_schedule.py scheduler &&
 sam deploy --config-file "$PWD/samconfig.toml" --config-env scheduler \
   --template-file .aws-sam/scheduler/template.yaml --stack-name ohaasa-scheduler --confirm-changeset
 ```
@@ -70,6 +75,7 @@ sam deploy --config-file "$PWD/samconfig.toml" --config-env scheduler \
 ### 방송 스택
 
 ```sh
+python3 scripts/check_schedule.py broadcast &&
 sam deploy --config-file "$PWD/samconfig.toml" --config-env broadcast \
   --template-file .aws-sam/broadcast/template.yaml --stack-name ohaasa-broadcast-collector --confirm-changeset
 ```
@@ -87,12 +93,20 @@ sam deploy --config-file "$PWD/samconfig.toml" --config-env broadcast \
   함께 되돌리고 예약 상태와 dry-run 결과를 다시 확인한다. 런타임 검사 자체는
   진행 중인 수집과 알림을 차단하지 않는다.
 
+### 첫 정기 실행 확인
+
+dry-run의 saved 응답만으로 실제 저장 성공을 판단하지 않는다. 첫 정기 실행 후
+당일 resolved_horoscopes의 별자리 12개와 번역, 방송별 수집 결과, notification_log의
+예정 슬롯 기록과 발송 결과를 확인한다. GitHub Actions의 monitor-update-time.yml은
+오하아사·고고 원본 날짜를 기록한다. 기본 스택의 CloudWatch 경보는 상태 머신 실패,
+Dispatcher 오류와 DLQ 적재를 감지한다. 예약 미실행이나 개별 기기 수신은 별도 확인이 필요하다.
+
 ## 최초 구축 전용
 
 기존 운영 업데이트에서는 아래 절차를 반복하지 않는다. 신규 스택은 해당 환경의
 모든 예약 파라미터를 DISABLED로 지정한다. 방송 스택은
 [별도 구축 절차](../../docs/daily-broadcast-collection.md)를 따른다.
-기본 스택은 위 기본 스택 명령으로 배포한다.
+신규 스택에만 기존 스택 조회 검사를 생략하고 해당 블록의 sam deploy 명령을 실행한다.
 
 배포 후 순서는 다음과 같다.
 
