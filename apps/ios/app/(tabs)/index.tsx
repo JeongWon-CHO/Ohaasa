@@ -20,7 +20,6 @@ import { FinalCard } from '@/src/components/final/FinalCard';
 import { FinalHeader } from '@/src/components/final/FinalHeader';
 import { GogoInfoGrid } from '@/src/components/final/GogoInfoGrid';
 import { ZodiacHeroCircle } from '@/src/components/final/ZodiacHeroCircle';
-import { JournalEntryButton } from '@/src/components/journal/JournalEntryButton';
 import { HoroscopeCard } from '@/src/components/HoroscopeCard';
 import { HoroscopeDateSheet } from '@/src/components/HoroscopeDateSheet';
 import { MediaDeniedSheet } from '@/src/components/MediaDeniedSheet';
@@ -201,7 +200,6 @@ export default function TodayScreen() {
               <MezamashiFortune
                 horoscope={horoscope.mezamashi}
                 showHeading={false}
-                afterAdvice={<JournalEntryButton date={horoscope.date} />}
               />
             ) : (
               <>
@@ -210,7 +208,6 @@ export default function TodayScreen() {
                   horoscope={horoscope}
                   style={styles.fortuneCard}
                 />
-                <JournalEntryButton date={horoscope.date} />
                 <GogoInfoGrid horoscope={horoscope} style={styles.infoGrid} />
               </>
             )}

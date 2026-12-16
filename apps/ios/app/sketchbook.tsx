@@ -93,7 +93,7 @@ export default function SketchbookScreen() {
   const fillWithMine = useCallback(async () => {
     const mine = await loadJournal(today);
     if (!mine) {
-      Alert.alert('오늘 일기가 없어요', '홈에서 [오늘 일기 쓰기]로 먼저 한 장 남겨주세요.');
+      Alert.alert('오늘 일기가 없어요', '일기 탭에서 [오늘 일기 쓰기]로 먼저 한 장 남겨주세요.');
       return;
     }
     // 내 그림은 "이 그림이 격자에서 어떻게 보이나"를 확인하려는 거라 빈칸을 두지 않는다.
