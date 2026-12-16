@@ -20,7 +20,7 @@ Resources:
     Properties:
       CodeUri: ../../backend
       Handler: src/lambda/broadcast-crawl-handler.handler
-      Runtime: nodejs22.x
+      Runtime: nodejs26.x
       Architectures: [arm64]
       Timeout: 900
       MemorySize: 1024

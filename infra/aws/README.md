@@ -21,8 +21,16 @@ SAM 설정 파일에 기록하지 않는다.
 
 ## Build and deploy
 
+저장소 루트에서 시작한다. 두 템플릿 모두 `nodejs26.x`를 지원하는 SAM CLI가 필요하다. 1.175.0에서 빌드를 확인했다.
+방송별 수집기는 `sam build -t broadcast-template.yaml`로 별도 빌드한다.
+
 ```sh
-cd infra/aws
+nvm install
+nvm use
+cd backend
+npm ci
+export PATH="$PWD/node_modules/.bin:$PATH"
+cd ../infra/aws
 sam validate --lint
 sam build
 cp samconfig.toml.example samconfig.toml
