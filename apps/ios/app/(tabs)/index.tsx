@@ -1,22 +1,20 @@
 import { MezamashiFortune } from '@/src/components/MezamashiFortune';
 import { isTodayHoroscope } from '@ohaasa/shared/lib/horoscopeDate';
-import { useCallback, useRef, useState, type ComponentProps } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
 import {
   ActivityIndicator,
   Linking,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import { Feather } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 
 import { StarfieldDeco } from '@/src/components/final/ScreenDeco';
 import { DatePill } from '@/src/components/final/DatePill';
-import { FinalCard } from '@/src/components/final/FinalCard';
+import { RankingRow } from '@/src/components/final/RankingRow';
 import { FinalHeader } from '@/src/components/final/FinalHeader';
 import { GogoInfoGrid } from '@/src/components/final/GogoInfoGrid';
 import { ZodiacHeroCircle } from '@/src/components/final/ZodiacHeroCircle';
@@ -30,10 +28,6 @@ import { useHoroscopeDateContext } from '@ohaasa/shared/context/HoroscopeDateCon
 import { colors, gradients, layout, spacing } from '@/src/constants/design';
 import { ZODIAC_MAP } from '@ohaasa/shared/constants/zodiac';
 import { useAllHoroscopes } from '@ohaasa/shared/hooks/useHoroscope';
-import {
-  getDailyReview,
-  type DailyReview,
-} from '@ohaasa/shared/lib/dailyReviews';
 import { usePushPermissionPrompt } from '@/src/hooks/usePushPermissionPrompt';
 import { useShareHoroscope } from '@ohaasa/shared/hooks/useShareHoroscope';
 import { useToast } from '@ohaasa/shared/hooks/useToast';
@@ -46,34 +40,6 @@ const COPY = {
   noData: '방송 데이터가 없습니다.',
   noDateData: '해당 날짜에 저장된 운세가 없어요.\n다른 날짜를 선택해 주세요.',
 };
-
-function HoroscopeMenuRow({
-  icon,
-  title,
-  status,
-  onPress,
-}: {
-  icon: ComponentProps<typeof Feather>['name'];
-  title: string;
-  status?: string;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.menuRow,
-        pressed && styles.menuRowPressed,
-      ]}
-    >
-      <Feather name={icon} size={18} color={colors.apricotDark} />
-      <Text style={styles.menuTitle}>{title}</Text>
-      {status && <Text style={styles.menuStatus}>{status}</Text>}
-      <Feather name="chevron-right" size={16} color={colors.textSoft} />
-    </Pressable>
-  );
-}
 
 export default function TodayScreen() {
   const { showToast, toastProps } = useToast();
@@ -120,25 +86,17 @@ export default function TodayScreen() {
 
   const scrollRef = useRef<ScrollView>(null);
   const [dateSheetVisible, setDateSheetVisible] = useState(false);
-  const [currentReview, setCurrentReview] = useState<DailyReview | null>(null);
+  const navigatingRef = useRef(false);
+  const multiTouchRef = useRef(false);
 
   useFocusEffect(
     useCallback(() => {
-      scrollRef.current?.scrollTo({ y: 0, animated: false });
-    }, []),
-  );
-
-  // 날짜를 먼저 꺼내둔다 — 본문에서 horoscope를 통째로 참조하면
-  // 추론된 의존성이 horoscope 객체가 되어 실제 deps와 어긋난다.
-  const horoscopeDate = String(horoscope?.date ?? '');
-  useFocusEffect(
-    useCallback(() => {
-      if (!horoscopeDate || !zodiacSign) {
-        setCurrentReview(null);
-        return;
+      if (!navigatingRef.current) {
+        scrollRef.current?.scrollTo({ y: 0, animated: false });
       }
-      getDailyReview(horoscopeDate, zodiacSign).then(setCurrentReview);
-    }, [horoscopeDate, zodiacSign]),
+      navigatingRef.current = false;
+      multiTouchRef.current = false;
+    }, []),
   );
 
   const { pushSheetVisible, handlePushAccept, handlePushDecline } =
@@ -156,6 +114,9 @@ export default function TodayScreen() {
 
       <ScrollView
         ref={scrollRef}
+        onTouchStart={({ nativeEvent }) => {
+          multiTouchRef.current = nativeEvent.touches.length > 1;
+        }}
         contentContainerStyle={[
           styles.content,
           { paddingBottom: 40 },
@@ -212,20 +173,29 @@ export default function TodayScreen() {
               </>
             )}
 
-            <FinalCard style={styles.menuCard}>
-              <HoroscopeMenuRow
-                icon="award"
-                title="전체 순위"
-                onPress={() => router.push('/rankings')}
-              />
-              <View style={styles.menuDivider} />
-              <HoroscopeMenuRow
-                icon="moon"
-                title="운세 리뷰"
-                status={currentReview !== null ? '작성 완료' : undefined}
-                onPress={() => router.push('/daily-review')}
-              />
-            </FinalCard>
+            <View style={styles.rankings}>
+              <Text style={styles.sectionTitle}>
+                {isToday ? '오늘의 전체 순위' : '그날의 전체 순위'}
+              </Text>
+              {horoscopes.map((horoscope) => (
+                <RankingRow
+                  horoscope={horoscope}
+                  isMine={horoscope.zodiac_sign === zodiacSign}
+                  key={horoscope.zodiac_sign}
+                  onPress={() => {
+                    if (navigatingRef.current || multiTouchRef.current) return;
+                    navigatingRef.current = true;
+                    router.push({
+                      pathname: '/zodiac/[sign]',
+                      params: {
+                        sign: horoscope.zodiac_sign,
+                        ...(selectedDate ? { date: selectedDate } : {}),
+                      },
+                    });
+                  }}
+                />
+              ))}
+            </View>
           </>
         ) : (
           <View style={styles.emptyWrap}>
@@ -271,40 +241,20 @@ export default function TodayScreen() {
 // ─── Styles ───────────────────────────────────────────────────
 
 const styles = StyleSheet.create({
-  menuCard: {
-    marginTop: 18,
-    marginHorizontal: 24,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.xs,
+  rankings: {
+    marginTop: spacing.xxl,
+    paddingHorizontal: 18,
+    gap: 7,
   },
-  menuRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-    minHeight: 52,
-    paddingVertical: spacing.md,
-  },
-  menuRowPressed: {
-    opacity: 0.6,
-  },
-  menuTitle: {
-    flex: 1,
-    flexShrink: 1,
-    fontSize: 14,
-    lineHeight: 20,
+  sectionTitle: {
+    paddingHorizontal: 10,
+    fontSize: 18,
+    lineHeight: 24,
     fontFamily: 'NotoSansKR_400Regular',
-    color: colors.text,
-  },
-  menuStatus: {
-    fontSize: 11,
-    lineHeight: 17,
-    fontFamily: 'NotoSansKR_400Regular',
-    color: colors.textSoft,
-  },
-  menuDivider: {
-    height: StyleSheet.hairlineWidth,
-    backgroundColor: colors.cream3,
-    marginVertical: spacing.xs,
+    includeFontPadding: false,
+    color: colors.textMid,
+    paddingTop: 6,
+    paddingBottom: 6,
   },
   fill: {
     flex: 1,

@@ -1,3 +1,10 @@
+import {
+  getDailyReview,
+  type DailyReview,
+} from '@ohaasa/shared/lib/dailyReviews';
+import { useHoroscopeDateContext } from '@ohaasa/shared/context/HoroscopeDateContext';
+import { useAllHoroscopes } from '@ohaasa/shared/hooks/useHoroscope';
+import { useZodiac } from '@ohaasa/shared/hooks/useZodiac';
 import Feather from "@expo/vector-icons/Feather";
 import { router, useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
@@ -34,6 +41,24 @@ export default function JournalScreen() {
     useCallback(() => {
       refresh();
     }, [refresh]),
+  );
+
+  const { zodiacSign } = useZodiac();
+  const { selectedDate } = useHoroscopeDateContext();
+  const { horoscopes } = useAllHoroscopes({ date: selectedDate });
+  const reviewDate = horoscopes.find((h) => h.zodiac_sign === zodiacSign)?.date;
+  const [currentReview, setCurrentReview] = useState<DailyReview | null>(null);
+
+  useFocusEffect(
+    useCallback(() => {
+      setCurrentReview(null);
+      if (!reviewDate || !zodiacSign) return;
+      let active = true;
+      getDailyReview(reviewDate, zodiacSign).then((review) => {
+        if (active) setCurrentReview(review);
+      });
+      return () => { active = false; };
+    }, [reviewDate, zodiacSign]),
   );
 
   const outerWidth = Math.min(width, layout.maxContentWidth) - spacing.lg * 2;
@@ -106,6 +131,32 @@ export default function JournalScreen() {
               {wroteToday ? "오늘 일기 다시 보기" : "오늘 일기 쓰기"}
             </Text>
           </Pressable>
+          {reviewDate && (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() =>
+                router.push({
+                  pathname: "/daily-review",
+                  params: { date: reviewDate },
+                })
+              }
+              style={({ pressed }) => [
+                styles.reviewButton,
+                pressed && styles.reviewPressed,
+              ]}
+            >
+              <Feather
+                name={currentReview ? "check" : "moon"}
+                size={14}
+                color={colors.textMid}
+              />
+              <Text style={styles.reviewLabel}>
+                {reviewDate !== today ? reviewDate + " " : currentReview ? "" : "오늘의 "}
+                {currentReview ? "운세 리뷰 완료" : "운세 리뷰"}
+              </Text>
+              <Feather name="chevron-right" size={14} color={colors.textMid} />
+            </Pressable>
+          )}
         </ScrollView>
       </ResponsiveContainer>
     </ScreenBackground>
@@ -113,6 +164,21 @@ export default function JournalScreen() {
 }
 
 const styles = StyleSheet.create({
+  reviewButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    minHeight: 44,
+    paddingHorizontal: spacing.md,
+  },
+  reviewPressed: {
+    opacity: 0.6,
+  },
+  reviewLabel: {
+    fontSize: 13,
+    fontFamily: "NotoSansKR_400Regular",
+    color: colors.textMid,
+  },
   archiveButton: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -134,14 +200,13 @@ const styles = StyleSheet.create({
   content: {
     paddingHorizontal: spacing.lg,
     alignItems: "center",
-    gap: spacing.lg,
+    gap: spacing.xxl,
   },
   // 화면 폭을 꽉 채우면 '섹션-섹션-바' 리듬이 되어 답답하다.
   // 글자 길이에 맞춰 줄이고 가운데에 띄운다.
   writeBtn: {
     alignSelf: "center",
-    // 컨테이너 gap(16) 위에 더 얹는 값이다 — 질문을 읽고 잠깐 생각할 틈을 준다.
-    marginTop: spacing.xxl,
+    marginTop: spacing.xl,
     paddingVertical: spacing.md,
     paddingHorizontal: spacing.xxxl,
     borderRadius: radius.pill,
