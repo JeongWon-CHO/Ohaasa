@@ -1,3 +1,4 @@
+import Feather from "@expo/vector-icons/Feather";
 import FontAwesome from "@expo/vector-icons/FontAwesome";
 import { Tabs } from "expo-router";
 import { useEffect } from "react";
@@ -93,7 +94,7 @@ export default function TabLayout() {
         options={{
           title: "커뮤니티",
           tabBarIcon: ({ color }) => (
-            <TabBarIcon name="comment-o" color={color} />
+            <Feather name="message-circle" size={22} color={color} />
           ),
         }}
       />

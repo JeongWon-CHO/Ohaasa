@@ -155,7 +155,7 @@ export default function TodayScreen() {
         onTouchStart={event => {
           multiTouchRef.current = event.nativeEvent.touches.length > 1;
         }}
-        contentContainerStyle={[styles.content, { paddingBottom: 24 }]}
+        contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
         bounces={false}
         style={styles.scroll}
@@ -294,7 +294,7 @@ const styles = StyleSheet.create({
     maxWidth: layout.maxContentWidth,
     alignSelf: 'center',
   },
-  content: {},
+  content: { paddingBottom: 64 },
 
   pillWrap: {
     marginTop: 12,
