@@ -16,7 +16,7 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AnswerCard } from '@/src/components/daily-question/AnswerCard';
@@ -53,19 +53,14 @@ type Step = 'answer' | 'community';
 /** repliesByAnswer.get()이 비었을 때 매 렌더 새 배열이 생기지 않게 고정 참조를 쓴다. */
 const NO_REPLIES: PublicReply[] = [];
 
-function todayLocalDate(): string {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
-    now.getDate(),
-  ).padStart(2, '0')}`;
-}
-
 export function DailyQuestionView({
-  date,
+  date: questionDate,
+  onDraftDateChange,
   editMode: isEditMode = false,
   chrome = 'stack',
 }: {
-  date?: string;
+  date: string;
+  onDraftDateChange?: (date: string | null) => void;
   editMode?: boolean;
   chrome?: 'stack' | 'tab';
 }) {
@@ -101,25 +96,25 @@ export function DailyQuestionView({
 
   const { zodiacSign } = useZodiac();
 
-  const questionDate = date ?? todayLocalDate();
   const questionText = getQuestionByDate(questionDate);
 
-  const { form, setForm, save, remove, isSaving, existingAnswer, isLoaded } =
+  const { form, setForm, hasDraft, save, remove, isSaving, existingAnswer, isLoaded } =
     useQuestionAnswerForm({
       date: questionDate,
       zodiacSign: zodiacSign ?? null,
       questionText,
     });
 
-  const [step, setStep] = useState<Step>('answer');
-  const [stepInitialized, setStepInitialized] = useState(false);
-  const [returnToCommunity, setReturnToCommunity] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const returnToCommunity = !!existingAnswer && (editing || hasDraft);
+  const step: Step = !isEditMode && existingAnswer && !returnToCommunity
+    ? 'community'
+    : 'answer';
 
-  useEffect(() => {
-    if (stepInitialized || !isLoaded) return;
-    if (!isEditMode && existingAnswer) setStep('community');
-    setStepInitialized(true);
-  }, [isLoaded, existingAnswer, isEditMode, stepInitialized]);
+  const keepDate = isSaving || (hasDraft && (form.body.length > 0 || editing));
+  useLayoutEffect(() => {
+    onDraftDateChange?.(keepDate ? questionDate : null);
+  }, [keepDate, questionDate, onDraftDateChange]);
 
   const [deviceId, setDeviceId] = useState<string | null>(null);
   useEffect(() => {
@@ -353,7 +348,7 @@ export function DailyQuestionView({
     });
   }
 
-  const canSave = form.body.trim().length > 0;
+  const canSave = isLoaded && form.body.trim().length > 0;
 
   async function handleSave() {
     const saved = await save();
@@ -364,8 +359,7 @@ export function DailyQuestionView({
       return;
     }
 
-    setStep('community');
-    setReturnToCommunity(false);
+    setEditing(false);
     refetchFeed();
   }
 
@@ -378,8 +372,7 @@ export function DailyQuestionView({
     }
     showToast('삭제했어요');
     if (isTab) {
-      setStep('answer');
-      setReturnToCommunity(false);
+      setEditing(false);
       return;
     }
     router.back();
@@ -391,15 +384,14 @@ export function DailyQuestionView({
   }
 
   function handleEditMine() {
-    setReturnToCommunity(true);
-    setStep('answer');
+    setEditing(true);
   }
 
   function handleBack() {
     if (step === 'answer' && returnToCommunity) {
       Keyboard.dismiss();
-      setStep('community');
-      setReturnToCommunity(false);
+      setForm(null);
+      setEditing(false);
       return;
     }
 
@@ -475,17 +467,17 @@ export function DailyQuestionView({
                           questionText={questionText}
                           body={form.body}
                           onChangeBody={(body) =>
-                            setForm((f) => ({ ...f, body }))
+                            setForm({ ...form, body })
                           }
                           isPublic={
                             zodiacSign !== null && form.visibility === 'public'
                           }
                           canPostPublic={zodiacSign !== null}
                           onChangeIsPublic={(isPublic) =>
-                            setForm((f) => ({
-                              ...f,
+                            setForm({
+                              ...form,
                               visibility: isPublic ? 'public' : 'private',
-                            }))
+                            })
                           }
                         />
                       )}

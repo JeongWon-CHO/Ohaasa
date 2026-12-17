@@ -1,5 +1,7 @@
 import { LinearGradient } from "expo-linear-gradient";
-import { ActivityIndicator, StyleSheet } from "react-native";
+import { useState } from "react";
+import { resolveLatestDate } from "@ohaasa/shared/lib/latestBroadcast";
+import { ActivityIndicator, Pressable, StyleSheet, Text } from "react-native";
 
 import { DailyQuestionView } from "@/src/components/daily-question/DailyQuestionView";
 import { colors, gradients } from "@/src/constants/design";
@@ -18,17 +20,42 @@ import { useHoroscopeDateContext } from "@ohaasa/shared/context/HoroscopeDateCon
 export default function CommunityScreen() {
   const { latestDate, latestDateLoading } = useHoroscopeDateContext();
 
-  if (latestDateLoading) {
+  const [retryDate, setRetryDate] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const [draftDate, setDraftDate] = useState<string | null>(null);
+  const date = draftDate ?? latestDate ?? retryDate;
+
+  async function retry() {
+    setRetrying(true);
+    try {
+      setRetryDate(await resolveLatestDate());
+    } catch {
+      setRetryDate(null);
+    } finally {
+      setRetrying(false);
+    }
+  }
+
+  if (!date) {
     return (
       <LinearGradient colors={gradients.screen} style={styles.loading}>
-        <ActivityIndicator color={colors.apricotDark} />
+        {latestDateLoading || retrying ? (
+          <ActivityIndicator color={colors.apricotDark} />
+        ) : (
+          <>
+            <Text style={{ color: colors.text }}>오늘의 질문을 불러오지 못했어요.</Text>
+            <Pressable accessibilityRole="button" onPress={retry} style={{ padding: 16 }}>
+              <Text style={{ color: colors.apricotDark }}>다시 시도</Text>
+            </Pressable>
+          </>
+        )}
       </LinearGradient>
     );
   }
 
-  // latestDate가 null이면(조회 실패) DailyQuestionView가 오늘 날짜로 대체한다.
+  // 작성 중에는 원래 질문에 저장하고, 저장 또는 취소 후 최신 방송일로 전환한다.
   return (
-    <DailyQuestionView key={latestDate} date={latestDate ?? undefined} chrome="tab" />
+    <DailyQuestionView key={date} date={date} chrome="tab" onDraftDateChange={setDraftDate} />
   );
 }
 

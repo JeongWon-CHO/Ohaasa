@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 
+import { useFocusEffect } from 'expo-router';
 import type { ZodiacSign } from '@ohaasa/shared/constants/zodiac';
 import { getOrCreateDeviceId } from '@ohaasa/shared/lib/storage';
 import { deletePublicAnswer, upsertPublicAnswer } from '@ohaasa/shared/lib/supabase';
@@ -17,14 +18,15 @@ export type QuestionAnswerDraft = {
 };
 
 type Params = {
-  date: string | null;
+  date: string;
   zodiacSign: ZodiacSign | null;
   questionText: string | null;
 };
 
 type UseQuestionAnswerFormResult = {
   form: QuestionAnswerDraft;
-  setForm: React.Dispatch<React.SetStateAction<QuestionAnswerDraft>>;
+  setForm: (draft: QuestionAnswerDraft | null) => void;
+  hasDraft: boolean;
   save: () => Promise<QuestionAnswer | null>;
   remove: () => Promise<void>;
   isSaving: boolean;
@@ -32,52 +34,36 @@ type UseQuestionAnswerFormResult = {
   isLoaded: boolean;
 };
 
-const EMPTY_DRAFT: QuestionAnswerDraft = {
-  body: '',
-  visibility: 'public',
-};
-
 export function useQuestionAnswerForm({
   date,
   zodiacSign,
   questionText,
 }: Params): UseQuestionAnswerFormResult {
-  const [form, setForm] = useState<QuestionAnswerDraft>(EMPTY_DRAFT);
+  const [draft, setForm] = useState<QuestionAnswerDraft | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [existingAnswer, setExistingAnswer] = useState<QuestionAnswer | null>(
     null,
   );
   const [isLoaded, setIsLoaded] = useState(false);
 
-  useEffect(() => {
-    if (!isLoaded || zodiacSign) return;
-    setForm((current) =>
-      current.visibility === 'private'
-        ? current
-        : { ...current, visibility: 'private' },
-    );
-  }, [isLoaded, zodiacSign]);
+  const readVersion = useRef(0);
+  const form: QuestionAnswerDraft = draft ?? {
+    body: existingAnswer?.body ?? '',
+    visibility: zodiacSign ? existingAnswer?.visibility ?? 'public' : 'private',
+  };
 
-  useEffect(() => {
-    if (!date) {
-      setIsLoaded(true);
-      return;
-    }
-
-    let cancelled = false;
-    getQuestionAnswer(date).then((answer) => {
-      if (cancelled) return;
-      setExistingAnswer(answer);
-      if (answer) {
-        setForm({ body: answer.body, visibility: answer.visibility });
-      }
-      setIsLoaded(true);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [date]);
+  // 기록에서 수정·삭제한 값은 다시 읽되, 입력 중인 초안과는 분리한다.
+  useFocusEffect(
+    useCallback(() => {
+      const version = ++readVersion.current;
+      void getQuestionAnswer(date).then((answer) => {
+        if (version !== readVersion.current) return;
+        setExistingAnswer(answer);
+        setIsLoaded(true);
+      });
+      return () => { readVersion.current++; };
+    }, [date]),
+  );
 
   const save = useCallback(async (): Promise<QuestionAnswer | null> => {
     if (!date || !questionText || form.body.trim().length === 0) return null;
@@ -105,7 +91,9 @@ export function useQuestionAnswerForm({
         await deletePublicAnswer(date, deviceId);
       }
 
+      readVersion.current++;
       setExistingAnswer(saved);
+      setForm(null);
       return saved;
     } finally {
       setIsSaving(false);
@@ -123,9 +111,10 @@ export function useQuestionAnswerForm({
       await deletePublicAnswer(date, deviceId);
     }
 
+    readVersion.current++;
     setExistingAnswer(null);
-    setForm(EMPTY_DRAFT);
+    setForm(null);
   }, [date, existingAnswer]);
 
-  return { form, setForm, save, remove, isSaving, existingAnswer, isLoaded };
+  return { form, setForm, hasDraft: draft !== null, save, remove, isSaving, existingAnswer, isLoaded };
 }

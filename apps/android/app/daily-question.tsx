@@ -1,4 +1,4 @@
-import { useLocalSearchParams } from "expo-router";
+import { Redirect, useLocalSearchParams } from "expo-router";
 
 import { DailyQuestionView } from "@/src/components/daily-question/DailyQuestionView";
 
@@ -13,5 +13,6 @@ import { DailyQuestionView } from "@/src/components/daily-question/DailyQuestion
 export default function DailyQuestionRoute() {
   const { date, mode } = useLocalSearchParams<{ date?: string; mode?: string }>();
 
+  if (!date) return <Redirect href="/(tabs)/community" />;
   return <DailyQuestionView date={date} editMode={mode === "edit"} />;
 }
