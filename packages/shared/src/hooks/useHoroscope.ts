@@ -1,7 +1,11 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useCallback, useState } from "react";
 import { useFocusEffect } from "expo-router";
 import { AppState } from "react-native";
 
+import { ZODIAC_LIST } from "../constants/zodiac";
+import { cachedLatestDate, resolveLatestDate } from "../lib/latestBroadcast";
+import { nextBroadcastCheck, isBroadcastFresh } from "../lib/broadcastRefresh";
 import { supabase } from "../lib/supabase";
 import {
   HOROSCOPE_SOURCE_LABELS,
@@ -14,6 +18,7 @@ export interface AllHoroscopesState {
   broadcastDate: string | null; // "2026년 4월 29일 (화) 오하아사" | "2026년 5월 23일 (토) 고고별자리"
   loading: boolean;
   error: string | null;
+  refreshFailed?: boolean;
 }
 
 export function formatBroadcastDate(
@@ -27,10 +32,27 @@ export function formatBroadcastDate(
   return `${year}년 ${month}월 ${day}일 (${dow}) ${label}`;
 }
 
-function getErrorMessage(err: unknown): string {
-  return err instanceof Error
-    ? err.message
-    : "운세 데이터를 불러오지 못했습니다.";
+let lastSaved: Horoscope[] | undefined;
+const LAST_BROADCAST = "ohaasa:last-broadcast:v1";
+
+function completeBroadcast(rows: Horoscope[]): boolean {
+  return Array.isArray(rows) && rows.length === 12 &&
+    rows.every(row => row && /^\d{4}-\d{2}-\d{2}$/.test(row.date) &&
+      row.date === rows[0].date && row.source === rows[0].source &&
+      Object.prototype.hasOwnProperty.call(HOROSCOPE_SOURCE_LABELS, row.source) &&
+      ZODIAC_LIST.some(zodiac => zodiac.sign === row.zodiac_sign) && typeof row.advice === "string" &&
+      Number.isInteger(row.rank) && row.rank >= 1 && row.rank <= 12) &&
+    new Set(rows.map(row => row.zodiac_sign)).size === 12;
+}
+
+async function readLastBroadcast(): Promise<Horoscope[] | null> {
+  try {
+    const raw = await AsyncStorage.getItem(LAST_BROADCAST);
+    const rows = raw && JSON.parse(raw);
+    return completeBroadcast(rows) ? rows : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -72,36 +94,9 @@ const rowCache = new Map<string, { rows: Horoscope[]; at: number }>();
 /** 같은 날짜를 동시에 요청하면 한 번만 나가게 한다 — 화면 전환 중 두 곳이 같이 뜨는 경우가 있다. */
 const inFlight = new Map<string, Promise<Horoscope[]>>();
 
-/**
- * 갱신 시각은 소스마다 다르다. 세션 내내 붙들면 최신 방송일과 선택 소스가
- * 갱신되지 않으므로 짧은 TTL을 두고 화면에 다시 들어올 때 확인한다.
- */
-const LATEST_DATE_TTL_MS = 60 * 1000;
-let latestDateCache: { date: string | null; at: number } | null = null;
-
-async function resolveLatestDate(): Promise<string | null> {
-  const now = Date.now();
-  if (latestDateCache && now - latestDateCache.at < LATEST_DATE_TTL_MS) {
-    return latestDateCache.date;
-  }
-
-  const { data, error } = await supabase
-    .from("resolved_horoscopes")
-    .select("date")
-    .order("date", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  if (error) throw error;
-
-  const date = (data as { date: string } | null)?.date ?? null;
-  latestDateCache = { date, at: now };
-  return date;
-}
-
 async function fetchRows(date: string): Promise<Horoscope[]> {
   const cached = rowCache.get(date);
-  if (cached && Date.now() - cached.at < LATEST_DATE_TTL_MS) return cached.rows;
+  if (cached && isBroadcastFresh(cached.at)) return cached.rows;
 
   const pending = inFlight.get(date);
   if (pending) return pending;
@@ -131,15 +126,11 @@ async function fetchRows(date: string): Promise<Horoscope[]> {
 function cacheHit(
   date: string | null,
 ): { date: string; rows: Horoscope[] } | null {
-  const resolved =
-    date ??
-    (latestDateCache && Date.now() - latestDateCache.at < LATEST_DATE_TTL_MS
-      ? latestDateCache.date
-      : null);
+  const resolved = date ?? cachedLatestDate();
   if (!resolved) return null;
 
   const rows = rowCache.get(resolved);
-  return rows && Date.now() - rows.at < LATEST_DATE_TTL_MS
+  return rows && isBroadcastFresh(rows.at)
     ? { date: resolved, rows: rows.rows }
     : null;
 }
@@ -168,7 +159,9 @@ interface UseAllHoroscopesOptions {
 
 export function useAllHoroscopes(
   options?: UseAllHoroscopesOptions,
-): AllHoroscopesState {
+): AllHoroscopesState & { retry: () => void } {
+  const [revision, setRevision] = useState(0);
+  const retry = useCallback(() => setRevision(n => n + 1), []);
   const targetDate = options?.date ?? null;
 
   // 캐시가 있으면 첫 렌더부터 데이터를 들고 시작한다 — 홈의 운세 줄이 매번 깜빡이지 않게.
@@ -181,32 +174,54 @@ export function useAllHoroscopes(
     useCallback(() => {
       let isMounted = true;
 
-      // 캐시에 있으면 로딩 상태를 거치지 않는다. 아래 fetchRows도 즉시 반환하지만,
-      // 여기서 loading을 올려버리면 그 한 틱 동안 화면이 비어 깜빡인다.
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- 날짜가 바뀌면 이전 날짜의 12행을 즉시 비워야 한다.
-      if (!cacheHit(targetDate)) setState(EMPTY_STATE);
+      // 저장된 최신 방송은 날짜를 직접 선택한 화면에 사용하지 않는다.
+      const hit = cacheHit(targetDate);
+      const fallback = hit || targetDate ? null : readLastBroadcast();
+      let settled = false;
+      let pending = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+
+      setState(hit ? loadedState(hit.date, hit.rows) : EMPTY_STATE);
+      void fallback?.then(rows => {
+        if (isMounted && !settled && rows) setState(loadedState(rows[0].date, rows));
+      });
 
       async function load() {
+        if (pending) return;
+        clearTimeout(timer);
+        pending = true;
+        let broadcast: Horoscope | undefined;
         try {
           const resolvedDate = targetDate ?? (await resolveLatestDate());
-          if (!resolvedDate) {
-            if (isMounted) setState({ ...EMPTY_STATE, loading: false });
-            return;
+          if (!isMounted) return;
+          const rows = resolvedDate ? await fetchRows(resolvedDate) : [];
+          if (!isMounted) return;
+          settled = true;
+          if (!targetDate && completeBroadcast(rows)) broadcast = rows[0];
+          if (broadcast && rows !== lastSaved) {
+            lastSaved = rows;
+            void AsyncStorage.setItem(LAST_BROADCAST, JSON.stringify(rows)).catch(() => {
+              if (lastSaved === rows) lastSaved = undefined;
+            });
           }
-
-          const rows = await fetchRows(resolvedDate);
-          if (isMounted) setState(loadedState(resolvedDate, rows));
-        } catch (err) {
-          if (isMounted) {
-            setState((previous) =>
-              previous.horoscopes.length
-                ? previous
-                : {
-                    ...EMPTY_STATE,
-                    loading: false,
-                    error: getErrorMessage(err),
-                  },
-            );
+          setState(resolvedDate ? loadedState(resolvedDate, rows) : { ...EMPTY_STATE, loading: false });
+        } catch {
+          const saved = await fallback;
+          if (!isMounted) return;
+          settled = true;
+          setState(previous => {
+            const cached = previous.horoscopes.length ? previous :
+              saved ? loadedState(saved[0].date, saved) : null;
+            return cached ? { ...cached, refreshFailed: true } : {
+              ...EMPTY_STATE, loading: false, error: "운세를 불러오지 못했어요.",
+            };
+          });
+        } finally {
+          pending = false;
+          if (isMounted && !targetDate) {
+            timer = setTimeout(() => {
+              if (AppState.currentState === "active") void load();
+            }, nextBroadcastCheck(broadcast?.date ?? null, broadcast?.source));
           }
         }
       }
@@ -215,17 +230,13 @@ export function useAllHoroscopes(
       const subscription = AppState.addEventListener("change", (value) => {
         if (value === "active") void load();
       });
-      const timer = setInterval(() => {
-        if (AppState.currentState === "active") void load();
-      }, LATEST_DATE_TTL_MS);
-
       return () => {
         isMounted = false;
         subscription.remove();
-        clearInterval(timer);
+        clearTimeout(timer);
       };
-    }, [targetDate]),
+    }, [targetDate, revision]),
   );
 
-  return state;
+  return { ...state, retry };
 }

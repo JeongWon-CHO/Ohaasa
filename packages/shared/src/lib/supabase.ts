@@ -147,10 +147,7 @@ export async function fetchPublicAnswers(
 
   const { data, error } = await query.limit(ANSWER_FETCH_LIMIT);
 
-  if (error) {
-    console.warn("[supabase] fetchPublicAnswers failed:", error.message);
-    return [];
-  }
+  if (error) throw error;
 
   const rows = data ?? [];
 
@@ -224,10 +221,7 @@ export async function fetchMyAnswerId(
     .eq("device_id", deviceId)
     .maybeSingle();
 
-  if (error) {
-    console.warn("[supabase] fetchMyAnswerId failed:", error.message);
-    return null;
-  }
+  if (error) throw error;
 
   return data?.id ?? null;
 }
@@ -244,10 +238,7 @@ export async function fetchMyLikedAnswerIds(
     .eq("device_id", deviceId)
     .in("answer_id", answerIds);
 
-  if (error) {
-    console.warn("[supabase] fetchMyLikedAnswerIds failed:", error.message);
-    return new Set();
-  }
+  if (error) throw error;
 
   return new Set((data ?? []).map((row) => row.answer_id as string));
 }

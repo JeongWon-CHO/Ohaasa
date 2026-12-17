@@ -17,6 +17,7 @@ interface AnswerCardProps {
   answer: PublicAnswer;
   isMine: boolean;
   liked: boolean;
+  likeDisabled?: boolean;
   onToggleLike: () => void;
   /** 신고·차단 메뉴 열기. 내 글에는 표시하지 않는다. */
   onOpenModeration: () => void;
@@ -32,6 +33,7 @@ export function AnswerCard({
   answer,
   isMine,
   liked,
+  likeDisabled,
   onToggleLike,
   onOpenModeration,
   replyCount,
@@ -62,10 +64,12 @@ export function AnswerCard({
             </View>
           )}
           <Pressable
+            disabled={likeDisabled}
             onPress={onToggleLike}
             hitSlop={8}
             style={({ pressed }) => [
               styles.likeBtn,
+              likeDisabled && { opacity: 0.5 },
               pressed && { opacity: 0.7 },
             ]}
             accessibilityRole="button"

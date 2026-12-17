@@ -165,6 +165,8 @@ export default function DailyQuestionScreen() {
     blockAuthor,
     blockedAuthors,
     loading: feedLoading,
+    error: feedError,
+    likesStatus,
     refetch: refetchFeed,
   } = useAnswerFeed(
     step === 'community' ? questionDate : null,
@@ -550,6 +552,13 @@ export default function DailyQuestionScreen() {
                       <View style={styles.feedLoading}>
                         <ActivityIndicator color={colors.apricotDark} />
                       </View>
+                    ) : feedError ? (
+                      <View style={styles.feedEmpty}>
+                        <Text style={styles.feedEmptyText}>답변을 불러오지 못했어요.</Text>
+                        <Pressable accessibilityRole="button" onPress={refetchFeed} style={{ padding: 16 }}>
+                          <Text style={{ color: colors.apricotDark }}>다시 불러오기</Text>
+                        </Pressable>
+                      </View>
                     ) : feedAnswers.length === 0 ? (
                       <View style={styles.feedEmpty}>
                         <Text style={styles.feedEmptyText}>
@@ -560,6 +569,11 @@ export default function DailyQuestionScreen() {
                       </View>
                     ) : (
                       <View style={styles.answerList}>
+                        {likesStatus === 'error' && (
+                          <Pressable accessibilityRole="button" onPress={refetchFeed} style={{ paddingVertical: 14 }}>
+                            <Text style={styles.feedEmptyText}>공감 정보를 불러오지 못했어요 · 다시 시도</Text>
+                          </Pressable>
+                        )}
                         {feedAnswers.map((answer) => {
                           const replies = repliesByAnswer.get(answer.id) ?? [];
                           return (
@@ -567,6 +581,7 @@ export default function DailyQuestionScreen() {
                               key={answer.id}
                               answer={answer}
                               isMine={answer.id === myAnswerId}
+                              likeDisabled={likesStatus !== 'ready'}
                               liked={likedIds.has(answer.id)}
                               onToggleLike={() => toggleLike(answer.id)}
                               onOpenModeration={() =>

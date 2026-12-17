@@ -44,6 +44,7 @@ type UseAnswerFeedResult = {
   blockedAuthors: Set<string>;
   loading: boolean;
   error: boolean;
+  likesStatus: 'loading' | 'ready' | 'error';
   refetch: () => void;
 };
 
@@ -58,6 +59,7 @@ export function useAnswerFeed(
   const [myAnswerId, setMyAnswerId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
+  const [likesStatus, setLikesStatus] = useState<UseAnswerFeedResult['likesStatus']>('loading');
   const [reloadTick, setReloadTick] = useState(0);
   const [blockedAuthors, setBlockedAuthors] = useState<Set<string>>(new Set());
   const [hiddenIds, setHiddenIds] = useState<Set<string>>(new Set());
@@ -78,17 +80,18 @@ export function useAnswerFeed(
   }, []);
 
   useEffect(() => {
+    setMyAnswerId(null);
+    setError(false);
+    setLikesStatus('loading');
+    setAnswers([]);
+    setLikedIds(new Set());
     if (!date || !deviceId) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- 조회를 시작하기 전에 이전 결과를 비우는 자리다. 지우지 않으면 date/별자리를 바꾼 순간 남의 데이터가 잠깐 보인다.
-      setAnswers([]);
-      setLikedIds(new Set());
       setLoading(false);
       return;
     }
 
     let cancelled = false;
     setLoading(true);
-    setError(false);
 
     (async () => {
       try {
@@ -100,16 +103,19 @@ export function useAnswerFeed(
         setAnswers(list);
         setMyAnswerId(myId);
 
-        const liked = await fetchMyLikedAnswerIds(
-          list.map((a) => a.id),
-          deviceId,
-        );
-        if (cancelled) return;
-        setLikedIds(liked);
+        setLoading(false);
+        try {
+          const liked = await fetchMyLikedAnswerIds(list.map(a => a.id), deviceId);
+          if (cancelled) return;
+          setLikedIds(liked);
+          setLikesStatus('ready');
+        } catch {
+          if (!cancelled) setLikesStatus('error');
+        }
       } catch {
-        if (!cancelled) setError(true);
-      } finally {
-        if (!cancelled) setLoading(false);
+        if (cancelled) return;
+        setError(true);
+        setLoading(false);
       }
     })();
 
@@ -220,6 +226,7 @@ export function useAnswerFeed(
     blockedAuthors,
     loading,
     error,
+    likesStatus,
     refetch,
   };
 }

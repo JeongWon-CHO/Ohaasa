@@ -56,7 +56,7 @@ export default function JournalScreen() {
       let active = true;
       getDailyReview(reviewDate, zodiacSign).then((review) => {
         if (active) setCurrentReview(review);
-      });
+      }).catch(() => {});
       return () => { active = false; };
     }, [reviewDate, zodiacSign]),
   );

@@ -7,7 +7,8 @@ import {
 } from "react";
 import { AppState } from "react-native";
 
-import { supabase } from "../lib/supabase";
+import { resolveLatestDate } from "../lib/latestBroadcast";
+import { nextBroadcastCheck } from "../lib/broadcastRefresh";
 
 type HoroscopeDateContextValue = {
   selectedDate: string | null; // null = 항상 최신 날짜 사용
@@ -33,36 +34,37 @@ export function HoroscopeDateProvider({
 
   useEffect(() => {
     let isMounted = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     async function loadLatestDate() {
+      clearTimeout(timer);
+      let date: string | null = null;
       try {
-        const { data } = await supabase
-          .from("resolved_horoscopes")
-          .select("date")
-          .order("date", { ascending: false })
-          .limit(1)
-          .maybeSingle();
-        if (isMounted && data) {
-          setLatestDate(data.date);
-        }
+        date = await resolveLatestDate();
+        if (isMounted && date) setLatestDate(date);
       } catch {
-        // latestDate stays null; isLatest falls back to selectedDate === null
+        // 조회 실패 시 마지막으로 확인한 방송일을 유지한다.
       } finally {
-        if (isMounted) setLatestDateLoading(false);
+        if (isMounted) {
+          setLatestDateLoading(false);
+          if (!selectedDate) {
+            clearTimeout(timer);
+            timer = setTimeout(() => {
+              if (AppState.currentState === "active") void loadLatestDate();
+            }, nextBroadcastCheck(date));
+          }
+        }
       }
     }
     void loadLatestDate();
     const subscription = AppState.addEventListener("change", (value) => {
       if (value === "active") void loadLatestDate();
     });
-    const timer = setInterval(() => {
-      if (AppState.currentState === "active") void loadLatestDate();
-    }, 60_000);
     return () => {
       isMounted = false;
       subscription.remove();
-      clearInterval(timer);
+      clearTimeout(timer);
     };
-  }, []);
+  }, [selectedDate]);
 
   const setSelectedDate = useCallback((date: string | null) => {
     setSelectedDateState(date);

@@ -5,6 +5,7 @@ import { useCallback, useRef, useState } from 'react';
 import { router } from 'expo-router';
 import {
   ActivityIndicator,
+  Pressable,
   Linking,
   ScrollView,
   StyleSheet,
@@ -79,6 +80,8 @@ export default function TodayScreen() {
     broadcastDate,
     loading: horoscopeLoading,
     error: horoscopeError,
+    refreshFailed,
+    retry,
   } = useAllHoroscopes({ date: selectedDate });
 
   const loading = zodiacLoading || horoscopeLoading;
@@ -112,7 +115,12 @@ export default function TodayScreen() {
         setCurrentReview(null);
         return;
       }
-      getDailyReview(horoscope.date, zodiacSign).then(setCurrentReview);
+      let active = true;
+      setCurrentReview(null);
+      getDailyReview(horoscope.date, zodiacSign).then(review => {
+        if (active) setCurrentReview(review);
+      }).catch(() => {});
+      return () => { active = false; };
     }, [horoscope?.date, zodiacSign]),
   );
 
@@ -187,6 +195,11 @@ export default function TodayScreen() {
           />
         </View>
 
+        {refreshFailed && (
+          <Pressable accessibilityRole="button" onPress={retry} style={{ paddingVertical: 14 }}>
+            <Text style={styles.errorText}>다시 불러오기</Text>
+          </Pressable>
+        )}
         {loading ? (
           <View style={styles.loadingBox}>
             <ActivityIndicator color={colors.apricotDark} size="large" />
@@ -194,6 +207,9 @@ export default function TodayScreen() {
         ) : error ? (
           <View style={styles.emptyWrap}>
             <Text style={styles.errorText}>{error}</Text>
+            <Pressable accessibilityRole="button" onPress={retry} style={{ padding: 16 }}>
+              <Text style={{ color: colors.apricotDark, fontWeight: '700' }}>다시 불러오기</Text>
+            </Pressable>
           </View>
         ) : zodiac && horoscope ? (
           <>
