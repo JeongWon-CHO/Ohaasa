@@ -6,7 +6,8 @@ service_role 키 하나로 끝나고, 그 키는 RLS를 우회하므로 anon에�
 테이블(question_answer_reports 등)까지 전부 담긴다.
 
 한계: 스키마 DDL은 담기지 않는다. 데이터만 있는 백업이다.
-복원 절차와 함께 CLAUDE.md "백업" 절 참고.
+복원 절차는 .agents/notes/backup.md 참고.
+새 테이블을 만들면 BASE_TABLES에도 추가한다 — 빠뜨려도 백업은 조용히 성공한다.
 """
 
 import gzip
@@ -31,6 +32,12 @@ BASE_TABLES = [
     ("question_answer_replies", "id"),
     ("question_answer_reply_likes", "reply_id,device_id"),
     ("question_answer_reply_reports", "reply_id,device_id"),
+    # 방송별 원본. horoscopes와 마찬가지로 방송사가 당일치만 주므로 날아가면 복구 수단이 없다.
+    ("gogo_horoscopes", "date,zodiac_sign"),
+    ("mezamashi_horoscopes", "date,zodiac_sign"),
+    # 커뮤니티 운영. 제재 목록과 신고 원문 스냅샷(원글이 삭제돼도 남는 유일한 기록).
+    ("community_bans", "device_id"),
+    ("community_moderation_events", "id"),
 ]
 
 # 비어 있으면 백업이 잘못된 것으로 보는 테이블. 나머지는 0행도 정상이다
@@ -46,20 +53,32 @@ def fetch_page(base: str, key: str, table: str, order: str, offset: int) -> list
     req.add_header("Range-Unit", "items")
     req.add_header("Range", f"{offset}-{offset + PAGE - 1}")
 
+    # Actions 로그는 공개 레포에서 누구나 본다. 응답 본문(message·details)에는 행 값이
+    # 섞일 수 있으므로 로그엔 테이블명 · HTTP 상태 · PostgREST 오류 코드만 남긴다.
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
             body = json.load(resp)
     except urllib.error.HTTPError as e:
-        detail = e.read().decode("utf-8", "replace")[:300]
-        raise SystemExit(f"::error::{table} 조회 실패 (HTTP {e.code}): {detail}")
+        raise SystemExit(f"::error::{table} 조회 실패 (HTTP {e.code}, code={_error_code(e.read())})")
     except Exception as e:  # noqa: BLE001 - 네트워크/파싱 무엇이든 백업 실패로 다룬다
-        raise SystemExit(f"::error::{table} 조회 실패: {e}")
+        raise SystemExit(f"::error::{table} 조회 실패 ({type(e).__name__})")
 
     # 에러 응답은 list가 아니라 {"message": ...} 형태로 온다. 이걸 빈 결과로
     # 흘려보내면 "0행짜리 정상 백업"으로 둔갑하므로 여기서 끊는다.
     if not isinstance(body, list):
-        raise SystemExit(f"::error::{table} 응답이 배열이 아닙니다: {str(body)[:300]}")
+        code = body.get("code") if isinstance(body, dict) else None
+        raise SystemExit(f"::error::{table} 응답이 배열이 아닙니다 (type={type(body).__name__}, code={code})")
     return body
+
+
+def _error_code(raw: bytes) -> str:
+    """PostgREST 오류 응답에서 code(예: 42501)만 꺼낸다. 본문은 로그에 남기지 않는다."""
+    try:
+        data = json.loads(raw.decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001
+        return "unknown"
+    code = data.get("code") if isinstance(data, dict) else None
+    return str(code) if code else "unknown"
 
 
 def fetch_table_columns(base: str, key: str, table: str) -> set[str]:
@@ -72,7 +91,7 @@ def fetch_table_columns(base: str, key: str, table: str) -> set[str]:
         with urllib.request.urlopen(req, timeout=60) as resp:
             document = json.load(resp)
     except Exception as e:  # noqa: BLE001 - 사전 스키마 확인 실패도 백업 실패다
-        raise SystemExit(f"::error::PostgREST 스키마 조회 실패: {e}")
+        raise SystemExit(f"::error::PostgREST 스키마 조회 실패 ({type(e).__name__})")
 
     properties = document.get("definitions", {}).get(table, {}).get("properties", {})
     if not properties:
