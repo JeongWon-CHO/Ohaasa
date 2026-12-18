@@ -8,10 +8,15 @@ name: Backup database
 #
 # pg_dump 대신 PostgREST로 뜬다: DB 비밀번호가 필요 없고 크롤러가 이미 쓰는
 # service_role 키 하나로 끝난다. 대신 스키마 DDL은 담기지 않는다(데이터만).
+#
+# 레포가 public이라 Actions 아티팩트는 GitHub에 로그인한 누구나 받을 수 있다.
+# 백업에는 device_id(쓰기 권한의 베어러 토큰)와 push_token이 그대로 들어 있으므로
+# 반드시 age로 암호화한 파일만 올린다. 평문 backup.tar.gz는 절대 업로드하지 않는다.
+# 공개키는 .github/backup-recipient.txt, 비밀키는 운영자 PC에만 있다(.agents/notes/backup.md).
 
 on:
   schedule:
-    # UTC 기준. KST 07:30 — 크롤링(KST 05:59)이 재시도까지 끝난 뒤에 뜬다.
+    # UTC 기준. KST 07:30 — 크롤링(KST 05:30, 20분 간격 최대 3회)이 재시도까지 끝난 뒤에 뜬다.
     # 그날 크롤링 결과가 포함된 상태로 백업하기 위함.
     - cron: "30 22 * * *"
   workflow_dispatch:
@@ -41,10 +46,30 @@ jobs:
           OUTDIR: backup
         run: python3 .github/scripts/backup-tables.py
 
+      - name: Install age
+        env:
+          AGE_VERSION: v1.4.0
+          # 릴리스 바이너리 고정. 버전을 올리면 체크섬도 같이 바꾼다.
+          AGE_SHA256: 63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/age.tar.gz" \
+            "https://github.com/FiloSottile/age/releases/download/${AGE_VERSION}/age-${AGE_VERSION}-linux-amd64.tar.gz"
+          echo "${AGE_SHA256}  $RUNNER_TEMP/age.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/age.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
+
+      - name: Encrypt backup
+        run: |
+          age -R .github/backup-recipient.txt -o backup.tar.gz.age backup.tar.gz
+          # 평문이 업로드 대상에 섞이지 않도록 지운다.
+          rm -rf backup backup.tar.gz
+          # 암호문 헤더 확인 — 실패하면 업로드하지 않는다.
+          head -c 21 backup.tar.gz.age | grep -q '^age-encryption.org/v1' || { echo "::error::암호화 결과가 age 형식이 아닙니다."; exit 1; }
+
       - name: Upload artifact
         uses: actions/upload-artifact@v6
         with:
           name: ohaasa-db-backup-${{ github.run_id }}
-          path: backup.tar.gz
+          path: backup.tar.gz.age
           retention-days: 30
           if-no-files-found: error

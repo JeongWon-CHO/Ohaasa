@@ -1,6 +1,6 @@
 # DB 백업 · 복원 (`.github/workflows/backup-db.yml`)
 
-무료 티어는 자동 백업이 없다. 매일 KST 07:30(`30 22 * * *` UTC)에 테이블을 떠서 GitHub Actions 아티팩트로 30일 보관한다.
+무료 티어는 자동 백업이 없다. 매일 KST 07:30(`30 22 * * *` UTC)에 테이블을 떠서 **암호화한 뒤** GitHub Actions 아티팩트로 30일 보관한다.
 
 - **가장 아픈 손실은 원본 운세 테이블이다.** 방송사 API는 당일치만 주므로 `horoscopes`(+ `gogo_horoscopes` · `mezamashi_horoscopes`) 누적분은 날아가면 복구 수단이 없다. `user_devices`가 날아가면 전 사용자가 앱을 다시 열 때까지 알림이 끊긴다.
 - **`pg_dump`가 아니라 PostgREST로 뜬다**(`.github/scripts/backup-tables.py`). DB 비밀번호 없이 `SUPABASE_SERVICE_ROLE_KEY` 하나로 끝나기 때문이다(pg_dump 경로는 pooler 접속 · 비밀번호 인코딩 · PG17 클라이언트 버전까지 맞아야 해서 실패 지점이 많았다).
@@ -8,7 +8,11 @@
   - **반드시 `service_role` 키여야 한다.** anon은 `notification_log` · `*_reports`에 SELECT 권한이 없다.
 - **`PAGE = 500`은 `db-max-rows`(1000)보다 작아야 한다.** 정렬 키 필수, 합성 PK는 두 컬럼 모두. `notification_log`는 정렬 키를 OpenAPI 스키마에서 동적으로 고른다.
 - **조용한 실패 방지 장치 셋**: ① 응답이 배열이 아니면(에러 JSON) 즉시 중단 ② `horoscopes` · `user_devices`가 0행이면 실패 ③ `manifest.json`에 테이블별 행 수 기록.
-- **복원**: 아티팩트의 테이블별 `.jsonl`을 `service_role` 키로 PostgREST에 `POST`(`Prefer: resolution=merge-duplicates`)하거나 `INSERT` 문으로 바꿔 SQL Editor에서 실행. 특정 테이블만 되돌릴 땐 그 `.jsonl`만.
+- **암호화 필수.** 레포가 public이라 Actions 아티팩트는 GitHub에 로그인한 누구나 받을 수 있다. 백업엔 `device_id`(쓰기 권한의 베어러 토큰)·`push_token`·신고자 정보가 그대로 들어 있으므로 **age로 암호화한 `backup.tar.gz.age`만 올린다.** 2026-12-18 이전 아티팩트는 평문이었다.
+  - 공개키: `.github/backup-recipient.txt`(post-quantum `age1pq1…`, age v1.3+ 필요). 워크플로는 age v1.4.0 릴리스 바이너리를 SHA256 고정으로 받는다.
+  - 비밀키: 운영자 PC `~/ohaasa-backup.key` + 별도 보관 사본. **저장소·GitHub Secrets에 절대 두지 않는다.** 잃으면 모든 백업을 못 연다.
+  - 키 교체: 새 키 쌍을 만들고 `backup-recipient.txt`만 바꾼다. 이전 백업은 이전 비밀키로만 열린다(30일 지나면 정리됨).
+- **복원**: 아티팩트 zip을 풀고 `age -d -i ~/ohaasa-backup.key -o backup.tar.gz backup.tar.gz.age && tar -xzf backup.tar.gz`. 나온 테이블별 `.jsonl`을 `service_role` 키로 PostgREST에 `POST`(`Prefer: resolution=merge-duplicates`)하거나 `INSERT` 문으로 바꿔 SQL Editor에서 실행. 특정 테이블만 되돌릴 땐 그 `.jsonl`만.
 - 신고 처리 SQL을 손으로 실행하는 구조라 `where` 절 사고가 이 백업이 막는 주된 시나리오다.
 
 ## 새 테이블을 만들면
