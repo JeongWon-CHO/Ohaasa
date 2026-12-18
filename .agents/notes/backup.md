@@ -11,6 +11,6 @@
 - **복원**: 아티팩트의 테이블별 `.jsonl`을 `service_role` 키로 PostgREST에 `POST`(`Prefer: resolution=merge-duplicates`)하거나 `INSERT` 문으로 바꿔 SQL Editor에서 실행. 특정 테이블만 되돌릴 땐 그 `.jsonl`만.
 - 신고 처리 SQL을 손으로 실행하는 구조라 `where` 절 사고가 이 백업이 막는 주된 시나리오다.
 
-## 확인 필요
+## 새 테이블을 만들면
 
-- **`BASE_TABLES`에 빠진 테이블이 있다**: `gogo_horoscopes` · `mezamashi_horoscopes`(복구 불가 원본) · `community_bans` · `community_moderation_events`. 새 테이블을 만들 때 백업 목록에도 추가하는 걸 잊기 쉽다.
+`.github/scripts/backup-tables.py`의 `BASE_TABLES`에 `(테이블, 정렬키)`를 추가한다. 정렬키는 PK 전체(합성 PK면 모든 컬럼). **빠뜨려도 백업은 조용히 성공한다** — 2026-12-18까지 `gogo_horoscopes` · `mezamashi_horoscopes` · `community_bans` · `community_moderation_events`가 이렇게 빠져 있었다. `service_role`에 SELECT 권한이 있어야 한다(→ supabase.md).

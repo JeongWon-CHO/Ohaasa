@@ -6,7 +6,8 @@ service_role 키 하나로 끝나고, 그 키는 RLS를 우회하므로 anon에�
 테이블(question_answer_reports 등)까지 전부 담긴다.
 
 한계: 스키마 DDL은 담기지 않는다. 데이터만 있는 백업이다.
-복원 절차와 함께 CLAUDE.md "백업" 절 참고.
+복원 절차는 .agents/notes/backup.md 참고.
+새 테이블을 만들면 BASE_TABLES에도 추가한다 — 빠뜨려도 백업은 조용히 성공한다.
 """
 
 import gzip
@@ -31,6 +32,12 @@ BASE_TABLES = [
     ("question_answer_replies", "id"),
     ("question_answer_reply_likes", "reply_id,device_id"),
     ("question_answer_reply_reports", "reply_id,device_id"),
+    # 방송별 원본. horoscopes와 마찬가지로 방송사가 당일치만 주므로 날아가면 복구 수단이 없다.
+    ("gogo_horoscopes", "date,zodiac_sign"),
+    ("mezamashi_horoscopes", "date,zodiac_sign"),
+    # 커뮤니티 운영. 제재 목록과 신고 원문 스냅샷(원글이 삭제돼도 남는 유일한 기록).
+    ("community_bans", "device_id"),
+    ("community_moderation_events", "id"),
 ]
 
 # 비어 있으면 백업이 잘못된 것으로 보는 테이블. 나머지는 0행도 정상이다
