@@ -39,7 +39,7 @@ export function useQuestionAnswerForm({
   zodiacSign,
   questionText,
 }: Params): UseQuestionAnswerFormResult {
-  const [draft, setForm] = useState<QuestionAnswerDraft | null>(null);
+  const [draft, setDraft] = useState<QuestionAnswerDraft | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [existingAnswer, setExistingAnswer] = useState<QuestionAnswer | null>(
     null,
@@ -47,14 +47,24 @@ export function useQuestionAnswerForm({
   const [isLoaded, setIsLoaded] = useState(false);
 
   const readVersion = useRef(0);
-  const form: QuestionAnswerDraft = draft ?? {
+  const savedForm: QuestionAnswerDraft = {
     body: existingAnswer?.body ?? '',
     visibility: zodiacSign ? existingAnswer?.visibility ?? 'public' : 'private',
   };
 
+  const form = draft ?? savedForm;
+
+  function setForm(next: QuestionAnswerDraft | null) {
+    // 다시 원래 값으로 돌린 입력은 이후 기록 변경을 가리지 않도록 한다.
+    const unchanged = next?.body === savedForm.body && next.visibility === savedForm.visibility;
+    setDraft(unchanged ? null : next);
+  }
+
   // 기록에서 수정·삭제한 값은 다시 읽되, 입력 중인 초안과는 분리한다.
   useFocusEffect(
     useCallback(() => {
+      // 편집 중 전체 삭제는 허용하고, 화면에 복귀할 때만 빈 초안을 버린다.
+      setDraft((current) => current?.body.trim() ? current : null);
       const version = ++readVersion.current;
       void getQuestionAnswer(date).then((answer) => {
         if (version !== readVersion.current) return;
@@ -93,7 +103,7 @@ export function useQuestionAnswerForm({
 
       readVersion.current++;
       setExistingAnswer(saved);
-      setForm(null);
+      setDraft(null);
       return saved;
     } finally {
       setIsSaving(false);
@@ -113,7 +123,7 @@ export function useQuestionAnswerForm({
 
     readVersion.current++;
     setExistingAnswer(null);
-    setForm(null);
+    setDraft(null);
   }, [date, existingAnswer]);
 
   return { form, setForm, hasDraft: draft !== null, save, remove, isSaving, existingAnswer, isLoaded };

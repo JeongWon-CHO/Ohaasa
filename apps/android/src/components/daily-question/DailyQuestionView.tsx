@@ -106,7 +106,7 @@ export function DailyQuestionView({
     });
 
   const [editing, setEditing] = useState(false);
-  const returnToCommunity = !!existingAnswer && (editing || hasDraft);
+  const returnToCommunity = !isEditMode && !!existingAnswer && (editing || hasDraft);
   const step: Step = !isEditMode && existingAnswer && !returnToCommunity
     ? 'community'
     : 'answer';
