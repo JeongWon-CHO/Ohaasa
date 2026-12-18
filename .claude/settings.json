@@ -1,0 +1,10 @@
+{
+  "autoMode": {
+    "soft_deny": [
+      "$defaults",
+      "운영 배포: sam deploy, eas build, eas submit, supabase functions deploy, supabase db push",
+      "service_role 키로 운영 Supabase에 쓰기 (curl · psql · 스크립트로 INSERT/UPDATE/DELETE/DDL 실행)",
+      "gh pr merge, main 브랜치에 직접 push"
+    ]
+  }
+}
