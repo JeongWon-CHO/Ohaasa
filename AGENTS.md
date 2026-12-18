@@ -42,7 +42,8 @@ GitHub Actions — 크롤링은 수동 비상용(crawl-and-notify.yml)만 남았
 - `backend/src/` — `crawler`(아사히) · `gogo` · `mezamashi` · `translator` · `db` · `lambda`(핸들러) · `main.ts`(CLI). `notifications/`는 **미사용 코드**다(→ notes/notifications.md).
 - `infra/aws/` — SAM 템플릿 · 상태 머신 · 운영 스크립트.
 - `supabase/` — `functions` · `migrations` · `tests`. git 추적 대상이다.
-- `docs/` — **GitHub Pages로 공개된다.** 내부 메모·운영 정보는 여기에 두지 않는다.
+- `docs/` — **GitHub Pages(`main:/docs`)로 서비스된다.** 앱이 링크하는 공개 페이지(개인정보처리방침 · 커뮤니티 가이드라인)만 둔다. 운영·배포 기록은 `.agents/notes/ops/`에 둔다.
+  - 레포 자체가 public이라 어느 폴더든 누구나 볼 수 있다. AWS 계정 ID · 리소스 ARN · 이메일 같은 값은 문서에 적지 않거나 마스킹한다.
 
 규칙:
 
@@ -86,7 +87,7 @@ GitHub Actions — 크롤링은 수동 비상용(crawl-and-notify.yml)만 남았
   - backend: `npm test` · 커뮤니티 자동화: `npm run community:test` (둘 다 `backend/`)
 - 변경 후 영향 범위에 맞는 타입 검사 · 테스트 · 빌드를 실행한다.
 - **외부 상태를 바꾸는 작업은 명시적으로 요청받았을 때만 한다** — EAS 빌드·제출, Play Console, `sam deploy`, `supabase functions deploy`, 운영 DB SQL.
-- 코드가 이 문서와 다르면 코드가 맞다. 발견하면 문서를 고친다.
+- 코드가 이 문서와 다르면 코드가 맞다. 발견하면 문서를 고친다. 동작·구조를 바꾸는 작업은 같은 PR에서 관련 노트도 갱신한다.
 
 ## Git
 
@@ -108,6 +109,7 @@ GitHub Actions — 크롤링은 수동 비상용(crawl-and-notify.yml)만 남았
 | Supabase 스키마 · RLS · GRANT · 마이그레이션 | `.agents/notes/supabase.md` |
 | DB 백업 · 복원 | `.agents/notes/backup.md` |
 | 배포 · 버전 · 권한/privacy manifest · 이미지 공유 | `.agents/notes/release.md` |
+| 운영 절차 · 배포 기록(커뮤니티 운영, 방송 수집 스택, 메자마시, Node 보안 패치, 앱 심사 메모) | `.agents/notes/ops/` |
 
 ## 고정 정보
 

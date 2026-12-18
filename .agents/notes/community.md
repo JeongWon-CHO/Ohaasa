@@ -2,7 +2,7 @@
 
 이 앱의 첫 공개 UGC. "내 생각을 먼저 남기게" 하는 게 핵심이라 작성 전에는 피드를 보여주지 않는다.
 
-> 운영 절차는 `docs/community-safety-operations.md`(공개 폴더 주의). 스키마 근거는 → supabase.md — **기존 6개 테이블의 DDL · 트리거 · 임계값 · PEPPER는 저장소에 없다.** 아래에서 "(운영 DB)"로 표시한 값은 코드로 확인할 수 없으니 바꾸기 전에 SQL로 확인한다.
+> 운영 절차는 `.agents/notes/ops/community-safety-operations.md`. 스키마 근거는 → supabase.md — **기존 6개 테이블의 DDL · 트리거 · 임계값 · PEPPER는 저장소에 없다.** 아래에서 "(운영 DB)"로 표시한 값은 코드로 확인할 수 없으니 바꾸기 전에 SQL로 확인한다.
 
 ## 코드 위치
 

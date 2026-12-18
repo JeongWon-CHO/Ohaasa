@@ -58,7 +58,7 @@ GitHub Actions:
 - **번역 실패도 크롤 실패다.** `advice_ko` 하나라도 null → `partial` → 20분 대기 재시도 → 결국 상태 머신 Fail. 그날 알림도 `deferred`로 밀린다.
 - CLI 종료 코드: 크롤 실패 exit 1, 데이터 없음 exit 2(`main.ts`). Lambda는 상태를 반환하거나 throw한다.
 - `lambda/runtime.ts`의 Node 버전 검사는 `backend/package.json`의 `engines`와 일치해야 한다.
-- `docs/`의 "Today's Cat fallback" 기록은 낡았다 — 해당 경로는 제거됐다(`gogo/source.ts`).
+- `ops/daily-broadcast-collection.md`의 "Today's Cat fallback" 기록은 낡았다 — 해당 경로는 제거됐다(`gogo/source.ts`).
 
 ## 앱이 읽는 곳
 
