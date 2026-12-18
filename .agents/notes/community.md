@@ -21,6 +21,8 @@
 - `like_count` · `report_count`는 트리거(`sync_*`, 운영 DB)가 동기화한다. 클라이언트가 증감하지 않는다.
 - 신고 테이블은 anon에게 **INSERT만**. 기기당 1건(PK `(answer_id, device_id)`), 중복은 23505 → 앱은 성공으로 처리. "내가 신고한 글"은 `moderation.ts`가 로컬에 기억한다.
 - **자동 숨김**: `report_count`가 임계값에 닿으면 `hidden_at`이 세팅된다(답변 4 · 답글 3 — 운영 DB). 답글이 낮은 이유는 접힌 영역이라 노출이 적어서다.
+  - 임계값은 트리거 함수(`sync_answer_report_count` 등) 안의 `hide_threshold` 상수 한 줄이다. 바꿀 땐 `create or replace function` 블록만 재실행하면 된다 — 트리거는 함수를 이름으로 참조한다.
+  - 임계값을 낮추면 악용이 쉬워진다 — `device_id`가 재설치 시 재생성되므로 한 사람이 재설치를 반복해 아무 글이나 내릴 수 있다. 로그인 없이는 근본적으로 막을 수 없고, 복구가 SQL 두 줄이라는 점으로 상쇄한다.
 - **숨김 필터는 RLS가 아니라 쿼리**(`.is('hidden_at', null)`)에 있다. RLS SELECT에 걸면 숨겨진 행이 upsert의 `ON CONFLICT` → UPDATE RLS에서 막혀 에러가 나고 삭제도 조용히 실패한다.
 - 부모가 숨겨지면 답글은 트리거 없이 도달 불가가 된다(부모 id가 `.in()` 목록에 안 들어간다). 숨김 cascade 트리거를 달면 오신고 복구가 3단계가 되므로 달지 않았다.
 - **허위신고 복구는 두 단계**: 신고 기록 `delete` + `hidden_at = null`. 숨김만 풀면 `report_count`가 임계값 이상으로 남아 다음 신고 1건에 즉시 재숨김된다.

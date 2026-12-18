@@ -39,7 +39,7 @@ Step Functions 크롤 성공 직후 ──────────────�
 - EF 인증은 `Authorization` 헤더 문자열 비교다. AWS 쪽 secret과 Edge secret `OHAASA_SERVICE_ROLE_KEY`가 다르면 401.
 - 슬롯 입력 검증: EF는 06:00–09:30 · 10:00만 받는다. DB CHECK도 같은 9개 슬롯(MIG). 슬롯 목록을 바꾸면 EF · MIG · `packages/shared/src/constants/notificationTime.ts` · infra 스케줄을 같이 바꾼다.
 - `dry_run`의 후보 수는 `last_sent_at` 필터 없이 세므로 실제보다 많다.
-- 재배포: `supabase functions deploy send-horoscope-notifications --project-ref <ref>` (ref는 저장소에 없다).
+- 재배포: `supabase functions deploy send-horoscope-notifications --project-ref khszicvinkgtqsyqiecc` (명시 요청 시에만).
 
 ## 앱
 

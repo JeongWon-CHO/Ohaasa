@@ -62,6 +62,8 @@ GitHub Actions:
 
 ## 앱이 읽는 곳
 
+- **화면의 날짜(`DatePill` 등)는 "오늘"이 아니라 방송 기준일(`date` 컬럼)을 표시한다.** 크롤 전·주말에는 실제 오늘과 다를 수 있다.
+
 - 메인·날짜 목록: `resolved_horoscopes`(shared `useHoroscope.ts` · `useAvailableHoroscopeDates.ts` · `lib/latestBroadcast.ts`)
 - 통계 추이·월 목록: `horoscopes` + `.eq('source','ohaasa')` — 주말은 추이에서 빠진다.
 - 방송별 화면: `gogo_horoscopes` · `mezamashi_horoscopes`(`lib/broadcastHoroscopes.ts`)
