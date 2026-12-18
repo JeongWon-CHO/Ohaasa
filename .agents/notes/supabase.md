@@ -1,0 +1,38 @@
+# Supabase 스키마 · RLS · GRANT
+
+## 스키마의 원본이 어디 있나 (중요)
+
+`supabase/`는 git 추적 대상이지만, **스키마 전체가 마이그레이션에 있지는 않다.**
+
+| 테이블 | DDL 위치 |
+| --- | --- |
+| `horoscopes` · `user_devices` · `notification_log` | **없음** — 대시보드에서 수동 생성. 마이그레이션에는 ALTER만 있다(`20260922…notification_scheduling.sql`) |
+| `question_answers` · `_likes` · `_reports` · `_replies` · `_reply_likes` · `_reply_reports` | **없음** — `supabase/`가 gitignore되던 시절 수동 실행됐고 git 이력에도 없다. 트리거(`sync_*`) · 임계값 · PEPPER도 운영 DB에만 있다 |
+| `community_bans` · `community_moderation_events` · 금칙어 트리거 | `20261001000000_community_safety.sql` |
+| `gogo_horoscopes` · `mezamashi_horoscopes` · `resolved_horoscopes` 뷰 | `20261026…` · `20261027…` |
+
+- 위 "없음" 테이블에 대한 사실은 **운영 DB가 원본**이다. 코드나 이 문서로 단정하지 말고 SQL Editor로 확인한다.
+- `supabase/tests/community-safety.test.mjs`의 스키마는 테스트용 근사치다(`author_hash`를 md5로 흉내 낸다). 운영 스키마의 근거로 쓰지 않는다.
+- 이 DDL들을 마이그레이션으로 되살리는 것은 열린 작업이다 — 백업이 데이터만 담으므로 테이블이 통째로 사라지면 복원할 스키마가 없다(→ backup.md).
+
+## GRANT 함정
+
+- 이 프로젝트의 `public` 스키마 기본 권한은 `anon`에게 DML(SELECT/INSERT/UPDATE/DELETE)을 주지 않는다. `TRUNCATE · REFERENCES · TRIGGER`만 딸려온다.
+- RLS 정책은 GRANT로 허용된 것 중 어떤 행인지를 거르는 층이다. **GRANT 없이 정책만 만들면 `permission denied`로 전부 막힌다.** (`question_answer_reports`가 이 함정에 걸려 신고가 한 건도 안 들어간 적이 있다.)
+- **`service_role`도 GRANT가 필요하다.** 예전 마이그레이션이 `to anon`만 줘서 커뮤니티 6개 테이블은 service_role로도 막혔었다. 백업 워크플로가 처음 발견했다. 대시보드에서 만든 `horoscopes` 등은 기본 권한이 붙어 있어 대비 때문에 더 헷갈린다.
+- `20261002000000_community_automation_insert.sql`이 service_role에 `question_answers` · `question_answer_replies` INSERT를 추가했다(AI 예시 답변용).
+- 새 테이블 마이그레이션에는 `grant … to anon;`과 `grant … to service_role;`을 둘 다 명시하고, 실행 후 실제로 붙었는지 확인한다.
+
+## user_devices RLS
+
+anon key로 upsert하려면 INSERT · UPDATE · SELECT 세 정책이 모두 필요하다. SELECT가 없으면 `"new row violates row-level security policy"`. (DDL이 저장소에 없어 운영 상태는 대시보드에서 확인.)
+
+## PostgREST `db-max-rows`
+
+- 이 프로젝트는 **1000**(2026-08-18 실측). 초과분은 **에러 없이 잘린다.** 플랜과 무관한 프로젝트 설정(Settings → API → Max Rows)이라 Pro 전환으로 풀리지 않는다.
+- range 페이지네이션을 쓰면 페이지 크기를 `db-max-rows`보다 **작게**(이 프로젝트 관례 500) 두고, 정렬 키를 반드시 준다(합성 PK는 두 컬럼 모두). 정렬 없는 OFFSET은 중복·누락을 낸다 — **소규모 테이블에서는 재현되지 않으니 테스트 통과를 근거로 빼지 않는다.**
+- Max Rows를 500 이하로 낮추면 "요청한 만큼 왔는가"로 다음 페이지를 판정하는 루프가 첫 페이지에서 끝난다.
+
+## 마이그레이션 실행
+
+CI가 대신 실행하지 않는다. `supabase db push` 또는 대시보드 SQL Editor에서 수동 실행. 운영 DB에 SQL을 실행하는 것은 명시 요청이 있을 때만.

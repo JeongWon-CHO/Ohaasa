@@ -1,0 +1,67 @@
+# 크롤러 · 번역 · 운세 데이터
+
+> 2026-12-18 코드 기준으로 작성. 코드와 다르면 코드가 맞다 — 이 파일을 고칠 것.
+
+## 트리거
+
+AWS 스택이 두 개다. 둘 다 `ScheduleExpressionTimezone: Asia/Seoul`.
+
+- **`ohaasa-scheduler`** (`infra/aws/template.yaml`)
+  - `CrawlSchedule` `cron(30 5 * * ? *)` → Step Functions(`state-machine.asl.json`).
+  - CheckDryRun → FirstCrawl → (stale·partial이면 1200초 대기) → Second → (1200초) → Third → 그래도 안 되면 `NoFreshData` Fail.
+  - 각 크롤 Task는 `States.TaskFailed` 포함 3회 재시도(10초부터 배수).
+  - 성공 시 `DispatchDueNotifications`가 dispatcher Lambda를 호출한다. 이 단계의 Catch는 모든 오류를 Succeeded로 넘긴다.
+  - 템플릿 기본값은 스케줄 `DISABLED`. 운영에서 켜져 있는지는 코드로 알 수 없다.
+- **`ohaasa-broadcast-collector`** (`infra/aws/broadcast-template.yaml`)
+  - `cron(5,25,45 6-7 * * ? *)` → `broadcast-crawl-handler`. Scheduler·Lambda 재시도 0회.
+  - `gogo_horoscopes` · `mezamashi_horoscopes`에만 쓴다.
+  - **이 스택을 `ohaasa-scheduler` 스택에 배포하면 안 된다.** 두 크롤러를 같은 스케줄로 동시에 돌리지 않는다(`infra/aws/DEPLOYMENT.md`).
+
+GitHub Actions:
+
+- `crawl-and-notify.yml` — `workflow_dispatch` 전용 비상 경로. `npx tsx src/main.ts`, exit 2면 20분 간격 2회 재시도. **이름과 달리 알림은 보내지 않는다.**
+- `monitor-update-time.yml` — KST 06:00–07:30 10분마다 오하아사·고고 원본 날짜를 로그로만 남긴다(DB 쓰기 없음).
+
+## 소스
+
+| 소스 | 원본 | 역할 |
+| --- | --- | --- |
+| asahi (오하아사) | `https://www.asahi.co.jp/data/ohaasa2020/horoscope.json` (`crawler/fetcher.ts`) | 평일 메인 |
+| gogo (グッド!モーニング) | `tv-asahi.co.jp/goodmorning/uranai/` HTML (`gogo/fetcher.ts`) | 평일엔 오하아사 행에 색상·점수 병합, **주말(토·일) 메인**(`source='gogo'`) |
+| mezamashi (フジ) | `fujitv.co.jp/meza/uranai/data/uranai.json` | 주말 gogo가 없거나 불완전할 때 대체 |
+
+- 평일/주말 판정은 JST 요일(`isWeekendJST()`, `main.ts`). 원본 날짜가 오늘과 다르면 stale.
+- **주말엔 `--force`여도 stale gogo를 저장하지 않는다**(`main.weekend.test.ts`).
+- gogo 날짜의 연도는 오늘의 연도로 채운다(`gogo/source.ts`) — 연말연시에 어긋날 수 있다(추정, 미검증).
+
+## 저장
+
+- 메인 크롤러 → `horoscopes` upsert(`onConflict: date,zodiac_sign`). **PK가 `(date, zodiac_sign)`이라 같은 날 소스별로 따로 저장되지 않는다.**
+  - 필드: `date · zodiac_sign · zodiac_name · rank · advice · advice_ko · source` + `lucky_*` · `*_score`.
+- 주말 대체 경로 → `mezamashi_horoscopes`.
+- **`resolved_horoscopes` 뷰**(`20261026010000_resolved_horoscopes.sql`, `security_invoker`) — 날짜마다 완전한 소스 하나만 노출한다.
+  - 완전 = 12개 별자리 · 12개 서로 다른 rank · advice 비어 있지 않음 · 날짜 ≤ JST 오늘.
+  - 우선순위: 평일 ohaasa, 주말 gogo → mezamashi. 2026-10-26 이전 날짜는 ohaasa·gogo 모두 허용.
+  - `gogo_horoscopes`는 참조하지 않는다. `advice_ko` 유무도 보지 않는다.
+
+## 번역
+
+- OpenAI Chat Completions, 호출당 20초 타임아웃, SDK 재시도 0. advice에 일본어가 남으면 최대 3회 재시도(`translator/translate.ts`).
+- 모델: 템플릿·워크플로는 `gpt-4o`를 넘긴다. `OPENAI_MODEL`이 없으면 코드 기본값(`translate.ts`).
+- **skip 조건**(`main.ts`): 같은 `(date, zodiac_sign)` 행이 있고 · 원문 advice가 같고 · `advice_ko`가 not null이고 · `containsJapanese(advice_ko)`가 false. 주말 경로는 `source='gogo'` 필터가 더 붙는다.
+- gogo · mezamashi 테이블은 필드별로 같은 규칙. mezamashi는 사과문·거절 패턴, 길이, 색상 사전 검증까지 한다(`mezamashi/translator.ts`).
+- **gogo는 기존 번역 조회가 실패하면 저장을 중단한다**(`gogo/pipeline.ts`) — 기존 번역을 덮어쓰지 않으려는 의도.
+
+## 함정
+
+- **"완전성" 조건이 세 곳에 복제돼 있다** — SQL 뷰, `lambda/crawl-handler.ts`의 partial 판정(12행 모두 `advice_ko`), Edge Function의 발송 준비 판정. 하나만 바꾸면 어긋난다. 뷰는 실제 PostgreSQL(PGlite)로 검증하는 테스트가 있다(`mezamashi/resolved-view.test.ts`).
+- **번역 실패도 크롤 실패다.** `advice_ko` 하나라도 null → `partial` → 20분 대기 재시도 → 결국 상태 머신 Fail. 그날 알림도 `deferred`로 밀린다.
+- CLI 종료 코드: 크롤 실패 exit 1, 데이터 없음 exit 2(`main.ts`). Lambda는 상태를 반환하거나 throw한다.
+- `lambda/runtime.ts`의 Node 버전 검사는 `backend/package.json`의 `engines`와 일치해야 한다.
+- `docs/`의 "Today's Cat fallback" 기록은 낡았다 — 해당 경로는 제거됐다(`gogo/source.ts`).
+
+## 앱이 읽는 곳
+
+- 메인·날짜 목록: `resolved_horoscopes`(shared `useHoroscope.ts` · `useAvailableHoroscopeDates.ts` · `lib/latestBroadcast.ts`)
+- 통계 추이·월 목록: `horoscopes` + `.eq('source','ohaasa')` — 주말은 추이에서 빠진다.
+- 방송별 화면: `gogo_horoscopes` · `mezamashi_horoscopes`(`lib/broadcastHoroscopes.ts`)
