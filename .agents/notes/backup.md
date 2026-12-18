@@ -12,7 +12,14 @@
   - 공개키: `.github/backup-recipient.txt`(post-quantum `age1pq1…`, age v1.3+ 필요). 워크플로는 age v1.4.0 릴리스 바이너리를 SHA256 고정으로 받는다.
   - 비밀키: 운영자 PC `~/ohaasa-backup.key` + 별도 보관 사본. **저장소·GitHub Secrets에 절대 두지 않는다.** 잃으면 모든 백업을 못 연다.
   - 키 교체: 새 키 쌍을 만들고 `backup-recipient.txt`만 바꾼다. 이전 백업은 이전 비밀키로만 열린다(30일 지나면 정리됨).
-- **복원**: 아티팩트 zip을 풀고 `age -d -i ~/ohaasa-backup.key -o backup.tar.gz backup.tar.gz.age && tar -xzf backup.tar.gz`. 나온 테이블별 `.jsonl`을 `service_role` 키로 PostgREST에 `POST`(`Prefer: resolution=merge-duplicates`)하거나 `INSERT` 문으로 바꿔 SQL Editor에서 실행. 특정 테이블만 되돌릴 땐 그 `.jsonl`만.
+- **복원** (운영 DB 쓰기라 명시 요청 시에만. 2026-12-18 복호화·manifest까지 검증, 실제 POST 복원은 미검증)
+  1. 복호화: 아티팩트 zip을 풀고 `age -d -i ~/ohaasa-backup.key -o backup.tar.gz backup.tar.gz.age && tar -xzf backup.tar.gz`. **평문은 레포 밖 임시 폴더에서 풀고, 끝나면 지운다.**
+  2. 대조: `backup/manifest.json`의 행 수와 각 `.jsonl` 줄 수(`wc -l`)가 같은지 확인.
+  3. JSONL → JSON 배열: PostgREST bulk insert는 배열을 받는다. `jq -s . backup/<table>.jsonl > <table>.json`. 행이 많으면 `jq -c` + `split -l 500`으로 나눠 여러 번 보낸다.
+  4. 전송: `curl -X POST "$SUPABASE_URL/rest/v1/<table>" -H "apikey: $KEY" -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -H "Prefer: resolution=merge-duplicates,return=minimal" --data-binary @<table>.json` (`$KEY`는 service_role).
+     - `merge-duplicates`는 PK 기준 upsert다. 생성 컬럼(`author_hash` 등)은 INSERT에서 거절되므로 `jq 'map(del(.author_hash))'`로 빼고 보낸다.
+     - 부모 → 자식 순서로(`question_answers` → `_likes` · `_replies` → `_reply_likes` …). 외래 키 때문에 반대면 실패한다.
+  5. 특정 테이블만 되돌릴 땐 그 테이블 파일만 쓴다. 대안으로 JSONL을 `INSERT` 문으로 바꿔 SQL Editor에서 실행해도 된다.
 - 신고 처리 SQL을 손으로 실행하는 구조라 `where` 절 사고가 이 백업이 막는 주된 시나리오다.
 
 ## 새 테이블을 만들면
