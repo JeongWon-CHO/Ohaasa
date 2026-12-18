@@ -57,7 +57,7 @@ GitHub Actions — 크롤링은 수동 비상용(crawl-and-notify.yml)만 남았
 - `service_role` 키는 앱에 절대 넣지 않는다. 앱은 `EXPO_PUBLIC_` anon key만 쓴다.
 - **공개 피드 조회는 `device_id` 컬럼을 절대 select하지 않는다.** 쓰기 RLS가 `device_id`를 베어러 토큰처럼 신뢰(`USING(true)`)하므로, 노출되면 남의 글을 수정·삭제할 수 있다.
 - 신고·검토 테이블은 anon에게 SELECT를 열지 않는다(신고자 `device_id` 노출).
-- **새 테이블은 RLS 정책만으로는 안 된다 — `anon`과 `service_role` 모두 GRANT를 마이그레이션에 명시한다.** 이 프로젝트의 `public` 기본 권한은 DML을 주지 않아 `permission denied`로 조용히 막힌다(→ notes/supabase.md).
+- **새 테이블은 역할별 최소 권한을 마이그레이션에 명시한다.** 앱이 직접 접근하는 테이블에만 필요한 동작의 `anon` 권한을 주고, 운영 전용 테이블은 `anon`·`authenticated`를 `revoke`한다(`20261001000000_community_safety.sql` 참고). 서버가 읽고 쓰는 테이블은 `service_role` 권한도 따로 준다. GRANT를 빠뜨리면 RLS 정책이 있어도 `permission denied`로 조용히 막히므로, 실행 후 권한과 RLS를 함께 검증한다(→ notes/supabase.md).
 - `author_hash`의 PEPPER는 바꾸지 않는다. 바꾸면 모든 사용자의 차단 목록이 무효가 된다.
 - 비밀값(환경변수 값, 토큰, 서비스 계정 JSON)을 로그·문서·커밋에 남기지 않는다. `google-services.json`은 커밋 대상, Firebase service account JSON은 커밋 금지.
 

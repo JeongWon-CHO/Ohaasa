@@ -21,7 +21,11 @@
 - RLS 정책은 GRANT로 허용된 것 중 어떤 행인지를 거르는 층이다. **GRANT 없이 정책만 만들면 `permission denied`로 전부 막힌다.** (`question_answer_reports`가 이 함정에 걸려 신고가 한 건도 안 들어간 적이 있다.)
 - **`service_role`도 GRANT가 필요하다.** 예전 마이그레이션이 `to anon`만 줘서 커뮤니티 6개 테이블은 service_role로도 막혔었다. 백업 워크플로가 처음 발견했다. 대시보드에서 만든 `horoscopes` 등은 기본 권한이 붙어 있어 대비 때문에 더 헷갈린다.
 - `20261002000000_community_automation_insert.sql`이 service_role에 `question_answers` · `question_answer_replies` INSERT를 추가했다(AI 예시 답변용).
-- 새 테이블 마이그레이션에는 `grant … to anon;`과 `grant … to service_role;`을 둘 다 명시하고, 실행 후 실제로 붙었는지 확인한다.
+- **새 테이블은 역할별 최소 권한을 명시한다** — 일괄로 다 주지 않는다.
+  - 앱이 직접 접근하는 테이블: 필요한 동작만 `anon`에 grant(예: 신고 테이블은 INSERT만 — SELECT를 열면 신고자 `device_id`가 노출된다).
+  - 운영 전용 테이블: `revoke all … from public, anon, authenticated;` 후 `service_role`에만 grant(`community_bans` · `community_moderation_events`가 이 패턴, `20261001000000_community_safety.sql`).
+  - 서버(Edge Function · 백업 · Actions)가 읽고 쓰는 테이블: `service_role` 권한을 따로 준다.
+  - 실행 후 역할별 권한과 RLS 정책이 의도대로 붙었는지 함께 확인한다.
 
 ## user_devices RLS
 

@@ -5,7 +5,7 @@
 - [ ] 대상 앱 `apps/<플랫폼>/app.config.js`의 `version`을 올렸는가? (설정 푸터는 `Constants.expoConfig.version`을 읽으므로 따로 고칠 필요 없다)
 - [ ] `docs/` 변경분을 push해 GitHub Pages에 반영했는가? (앱 내 링크가 404면 심사에서 걸린다)
 - [ ] `supabase/migrations/` 신규 SQL을 운영 DB에 실행했는가? CI가 대신 해주지 않는다.
-- [ ] **새 테이블의 GRANT가 실제로 붙었는가?** anon과 service_role 둘 다(→ supabase.md).
+- [ ] **새 테이블의 권한이 역할별 최소 권한으로 붙었는가?** 앱이 쓰는 동작만 anon, 운영 전용은 anon 차단, 서버용 service_role — RLS 정책과 함께 확인(→ supabase.md).
 - [ ] 새 테이블이면 백업 목록(`backup-tables.py`)에도 넣었는가?(→ backup.md)
 - [ ] Edge Function을 바꿨다면 재배포했는가?(→ notifications.md)
 
