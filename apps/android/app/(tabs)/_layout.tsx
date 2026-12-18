@@ -1,3 +1,4 @@
+import Feather from "@expo/vector-icons/Feather";
 import FontAwesome from "@expo/vector-icons/FontAwesome";
 import { Tabs } from "expo-router";
 import { useEffect } from "react";
@@ -75,17 +76,8 @@ export default function TabLayout() {
       <Tabs.Screen
         name="index"
         options={{
-          title: "Today",
+          title: "오늘",
           tabBarIcon: ({ color }) => <TabBarIcon name="sun-o" color={color} />,
-        }}
-      />
-      <Tabs.Screen
-        name="rankings"
-        options={{
-          title: "전체",
-          tabBarIcon: ({ color }) => (
-            <TabBarIcon name="list-ol" color={color} />
-          ),
         }}
       />
       <Tabs.Screen
@@ -94,6 +86,15 @@ export default function TabLayout() {
           title: "통계",
           tabBarIcon: ({ color }) => (
             <TabBarIcon name="bar-chart" color={color} />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="community"
+        options={{
+          title: "커뮤니티",
+          tabBarIcon: ({ color }) => (
+            <Feather name="message-circle" size={22} color={color} />
           ),
         }}
       />
