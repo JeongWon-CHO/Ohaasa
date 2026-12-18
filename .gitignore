@@ -16,3 +16,6 @@ infra/aws/samconfig.toml
 # google-services.json은 APK 번들용이므로 커밋 대상 (별도 처리)
 *firebase-adminsdk*.json
 *service-account*.json
+
+# iOS simulator screenshots
+/ios-screenshots/
