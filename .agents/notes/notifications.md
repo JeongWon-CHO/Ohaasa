@@ -1,0 +1,69 @@
+# 푸시 알림
+
+> 2026-12-18 코드 기준. 약어: EF = `supabase/functions/send-horoscope-notifications/index.ts`, MIG = `supabase/migrations/20260922000000_notification_scheduling.sql`.
+
+## 발송 경로
+
+```
+AWS Scheduler (06:00–09:30 30분 간격 + 10:00 별도, KST) ─┐
+Step Functions 크롤 성공 직후 ───────────────────────────┴→ notification-dispatcher Lambda
+   → 06:00~now(상한 10:00)의 슬롯 전부를 순서대로 POST → EF → Expo Push API
+```
+
+- **발송 주체는 EF 하나다.** `backend/src/notifications/sender.ts` · `receipt-poller.ts`는 **아무도 import하지 않는 미사용 코드**다(커밋 `bd425ef`에서 연결이 끊겼다). 삭제 후보.
+- 예전의 Database Webhook(`horoscope_notify`, aries row 1회 처리)은 비활성화 대상이다(`infra/aws/DEPLOYMENT.md`). 운영에서 실제로 꺼졌는지는 대시보드에서 확인할 것.
+- dispatcher는 응답이 하나라도 non-2xx면 throw → Lambda 재시도 2회 → DLQ → 알람.
+- 스케줄 기본값은 `DISABLED`(`infra/aws/template.yaml`).
+
+## EF 처리 순서
+
+1. **배치 dedup** — `notification_log` PK `(notification_type, date, scheduled_time)`.
+   - `claim_notification_batch`(MIG): 처음이면 INSERT 후 true. 이미 있으면 `failed/partial/deferred`이거나 `running`이 15분을 넘긴 경우에만 다시 잡는다. 이미 `succeeded`면 200 `already_claimed`.
+   - `finish_notification_batch`로 결과를 기록한다.
+2. **준비 확인** — `resolved_horoscopes` 12행 · 12개 별자리 · `advice_ko` 전부 존재. 아니면 `deferred` + **409**.
+3. **기기 claim** — `claim_daily_horoscope_devices` RPC.
+   - 조건: `notifications_enabled` · `push_token` not null · `notification_time = 슬롯` · `notification_state.daily_horoscope.last_sent_at`의 KST 날짜 ≠ 오늘.
+   - keyset 페이지네이션(`device_id::text > after`, `order by device_id::text`, `limit ≤ 500`, `for update skip locked`). **조회와 동시에 `last_sent_at`을 기록한다** — 기기별 dedup이 여기서 일어난다.
+   - `DEVICE_PAGE_SIZE = 500`(EF).
+4. **메시지** — title `"{한글 별자리} 오늘의 운세"`(mezamashi면 `"메자마시 운세"`), body는 `advice_ko` 첫 줄 150자, `data {zodiac_sign, date, source}`, priority high.
+5. **발송** — 100개씩 chunk.
+6. **티켓 처리**
+   - 토큰 형식 오류 · `DeviceNotRegistered` → `notifications_enabled = false`.
+   - 그 밖의 오류 · 예외 · 티켓 수 불일치 → `rollback_daily_horoscope_devices`로 `last_sent_at`을 되돌린다(`claimed_at`이 정확히 일치할 때만).
+   - 실패가 하나라도 있으면 `partial` + 500. **receipt 폴링은 없다.**
+
+## 함정
+
+- **데이터가 늦는 날은 dispatcher가 매번 409를 받아 알람·DLQ가 울린다.** 정상 동작이다 — 다음 실행이 `deferred` 슬롯을 다시 잡는다.
+- `resolved_horoscopes`는 `advice_ko` 빈 행도 통과시킨다. 번역 누락은 EF가 따로 거른다(→ crawler.md "완전성 조건 복제").
+- EF 인증은 `Authorization` 헤더 문자열 비교다. AWS 쪽 secret과 Edge secret `OHAASA_SERVICE_ROLE_KEY`가 다르면 401.
+- 슬롯 입력 검증: EF는 06:00–09:30 · 10:00만 받는다. DB CHECK도 같은 9개 슬롯(MIG). 슬롯 목록을 바꾸면 EF · MIG · `packages/shared/src/constants/notificationTime.ts` · infra 스케줄을 같이 바꾼다.
+- `dry_run`의 후보 수는 `last_sent_at` 필터 없이 세므로 실제보다 많다.
+- 재배포: `supabase functions deploy send-horoscope-notifications --project-ref khszicvinkgtqsyqiecc` (명시 요청 시에만).
+
+## 앱
+
+- 알림 시간 선택: 9개 슬롯(`packages/shared/src/constants/notificationTime.ts`).
+- `upsertDevice`(shared `lib/supabase.ts`)는 직렬화 큐로 돈다. 숨은 규칙:
+  - 로컬에 별자리가 없으면 서버에 `notifications_enabled=false`를 강제한다.
+  - 별자리는 파라미터보다 로컬 저장소 값을 우선한다.
+  - `notificationTime`을 안 넘기면 로컬 값을 보낸다.
+- `expo-notifications`는 정적 import 금지. guard는 StoreClient이면서 Android일 때만 걸린다(Expo Go Android는 SDK 53+에서 remote push가 없다 → `push_token = NULL · platform = NULL · notifications_enabled = false`가 정상).
+- 알림 토글 `disabled` 조건: `permStatus.available === false`(Expo Go Android·시뮬레이터) 또는 별자리 없음(`settings.tsx`).
+- **알림 탭 → 화면 이동은 iOS에만 있다**(`notifications.ts`, `app/index.tsx` 콜드 스타트, `usePushNavigation.ts`). payload의 `date`는 무시하고 최신 방송일로 맞춘 뒤 `dismissTo('/(tabs)')`. Android는 앱만 열린다.
+
+### 권한 요청 플로우 (두 앱 동일)
+
+- **최초 요청**(`usePushPermissionPrompt.ts`): `hasAskedPushPermission = false` · `pushToken = null` · 별자리 있음일 때 로딩 완료 1초 뒤 `PushPermissionSheet`. 토큰이 이미 있으면 asked만 true로 저장하고 시트는 안 띄운다.
+  - "받을게요" → `requestPushToken()` → 토큰 저장 · `notificationsEnabled = true` · upsert
+  - "나중에" → `hasAskedPushPermission = true`만 저장, 재표시 없음
+- **설정 토글**: `useFocusEffect` + `AppState`로 진입·포그라운드 복귀 시 권한 재동기화.
+  - `canAskAgain = true` → 네이티브 다이얼로그
+  - `canAskAgain = false` → `NotificationDeniedSheet` → `Linking.openSettings()` → 복귀 시 `pendingActivationRef`로 자동 활성화
+  - 시스템 권한 철회 시 토글을 `false`로 맞춘다 — **로컬만 바꾸고 서버는 건드리지 않는다.**
+- FCM V1 자격증명: `eas credentials` → Android → FCM V1 Google Service Account Key. JSON은 커밋 금지.
+
+## 확인 필요 (버그 의심, 미수정)
+
+- **이미 지난 슬롯으로 알림 시간을 바꾸면 그날은 알림이 오지 않는다** — 그 슬롯 배치가 이미 `succeeded`라 `already_claimed`가 된다(SQL로 추론).
+- **EF가 꺼둔 기기를 앱이 되살릴 수 있다** — `(tabs)/_layout.tsx`의 upsert가 로컬 `notificationsEnabled`를 그대로 올려, `DeviceNotRegistered`로 꺼진 행을 같은 토큰으로 다시 켠다(추정).

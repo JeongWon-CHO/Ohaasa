@@ -79,7 +79,7 @@ TV 버튼에서 고고별자리·메자마시의 최신 저장 운세를 직접 
 
 ## 2026-10-27 배포 기록
 
-- 계정 `048088529399`, 리전 `ap-northeast-2`, 프로필 `default`에서 별도 스택 `ohaasa-broadcast-collector` 생성 완료(`CREATE_COMPLETE`).
+- 계정 `<AWS 계정 ID>`, 리전 `ap-northeast-2`, 프로필 `default`에서 별도 스택 `ohaasa-broadcast-collector` 생성 완료(`CREATE_COMPLETE`).
 - Lambda: `ohaasa-broadcast-collecto-BroadcastCrawlerFunction-QpGIrmzmWfvB`, `Active` / `Successful`.
 - 코드 SHA256: `XCGvsgdJC6qJnqOqAeRgd5nlUp/5WiDC9LpZK71Kb4k=`. 배포 ZIP의 JS/소스맵이 최신 SAM 빌드와 바이트 단위로 일치했다.
 - 최초 배포 예약: `ohaasa-broadcast-collector-BroadcastSchedule-YVXSUOWZL1G8`, **DISABLED**. 당시 한국 시간 06:10 / 06:30 / 06:50으로 구성했다. 이후 시간 변경 기록은 아래에 남긴다.

@@ -105,7 +105,7 @@ Dispatcher 오류와 DLQ 적재를 감지한다. 예약 미실행이나 개별 �
 
 기존 운영 업데이트에서는 아래 절차를 반복하지 않는다. 신규 스택은 해당 환경의
 모든 예약 파라미터를 DISABLED로 지정한다. 방송 스택은
-[별도 구축 절차](../../docs/daily-broadcast-collection.md)를 따른다.
+[별도 구축 절차](../../.agents/notes/ops/daily-broadcast-collection.md)를 따른다.
 신규 스택에만 기존 스택 조회 검사를 생략하고 해당 블록의 sam deploy 명령을 실행한다.
 
 배포 후 순서는 다음과 같다.
