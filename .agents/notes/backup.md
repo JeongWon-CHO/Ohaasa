@@ -18,36 +18,34 @@
     - REST로 넣으면 트리거가 돈다. 좋아요 수가 백업값 위에 다시 더해지고, 신고 행마다 moderation 이벤트가 새로 생긴다.
   - 대신 **테이블 소유자(SQL Editor 기본 역할 `postgres` 또는 psql)로 SQL을 실행한다.** 소유자는 GRANT · RLS와 무관하고, 트리거를 트랜잭션 안에서만 끌 수 있다.
   1. 복호화: 아티팩트 zip을 풀고 `age -d -i ~/ohaasa-backup.key -o backup.tar.gz backup.tar.gz.age && tar -xzf backup.tar.gz`. **평문은 레포 밖 임시 폴더에서 풀고, 끝나면 지운다**(생성된 SQL도 평문이다).
-  2. 변환: `python3 -I .github/scripts/backup-to-sql.py backup restore-sql`. **출력 폴더는 새 폴더여야 한다**(이전 SQL이 섞이면 지금 0행인 테이블에 옛 데이터가 들어간다). 다음이면 SQL을 만들지 않고 멈춘다.
+  2. 변환: `python3 -I .github/scripts/backup-to-sql.py backup restore-sql` → `restore.sql` · `verify.sql`. **출력 폴더는 새 폴더여야 한다.** 다음이면 SQL을 만들지 않고 멈춘다.
      - manifest에 있는 파일이 없다 · 행 수가 다르다 · manifest에 없는 파일이 있다.
-     - 필수 테이블이 manifest와 파일에서 통째로 빠졌다. 빠져도 되는 건 2026-12-18 이전 백업에 없던 `gogo_horoscopes` · `mezamashi_horoscopes` · `community_bans` · `community_moderation_events`뿐이다.
+     - `version: 2` 백업(2026-12-19~)인데 13개 테이블 중 하나라도 없다. version이 없는 예전 백업은 `gogo_horoscopes` · `mezamashi_horoscopes` · `community_bans` · `community_moderation_events` **네 개가 한꺼번에** 없을 때만 받는다.
      - `horoscopes` · `user_devices`가 0행이다.
-  3. 적용: `restore-sql/`의 파일을 **번호 순서대로** 실행한다(부모 → 자식, FK 때문).
-     - `NN_<table>.sql`은 테이블마다 한 트랜잭션이다. 트리거별 활성 상태를 기록하고 끈 뒤 → PK 기준 upsert → **트리거마다 원래 상태로** 되돌린다. `enable trigger user`로 일괄 켜지 않는다 — 운영의 비활성 웹훅 `horoscope_notify`가 다시 켜진다. 실패하면 통째로 롤백되어 트리거가 꺼진 채로 남지 않는다(SQL Editor · psql에서 실패하면 `rollback`).
+  3. 적용: `restore.sql` **하나**를 실행한다. 전체가 트랜잭션 하나다.
+     - 순서: 트리거별 활성 상태(O · D · R · A) 기록 · 끄기 → 테이블별 PK upsert(부모 → 자식) → 파생 상태 맞추기 → 트리거를 **각자 원래 상태로**(꺼 둔 웹훅 `horoscope_notify`는 꺼진 채로) → 정합성 검사 → commit.
+     - **정합성 검사가 하나라도 어긋나면 예외(`RESTORE_CHECK_FAILED`)로 전부 롤백한다.** 커밋 전에는 다른 세션에 아무것도 보이지 않으므로, 복원 도중 차단 글이 잠깐 공개되는 공백도 없다. 실패하면 아무것도 바뀌지 않은 상태다(SQL Editor · psql에서 `rollback`).
+     - 데이터가 커서 SQL Editor가 거부하면 psql로 실행한다: `psql "<Connect → Session pooler 연결 문자열>" -v ON_ERROR_STOP=1 -f restore.sql`.
      - **복원은 행을 지우지 않는다.** 백업 이후 새로 생긴 행은 남는다.
-     - 부모(답변 · 답글)가 복원 시점 DB에 없는 자식 행은 건너뛴다. 부모를 뜬 뒤 생긴 부모 · 자식 쌍이라 백업에 자식만 들어간 경우다. 건너뛰지 않으면 FK 오류로 그 테이블 전체가 롤백되고 앞 테이블만 커밋된 채로 남는다. 변환 단계에서 몇 행인지 출력한다.
-     - **부분 복원은 FK 묶음 단위로 한다.** 답변을 지우면 cascade로 좋아요 · 신고 · 답글 · 답글 좋아요 · 답글 신고가 같이 사라지므로, 답변 파일만 넣으면 자식 행은 돌아오지 않는다. 묶음:
-       - 답변: `question_answers` · `question_answer_likes` · `question_answer_reports` · `question_answer_replies` · `question_answer_reply_likes` · `question_answer_reply_reports`
-       - 답글만 지워졌다면: `question_answer_replies` · `question_answer_reply_likes` · `question_answer_reply_reports`
-       - 나머지 테이블은 독립이다. 어느 경우든 마지막에 `90_recount.sql` · `99_verify.sql`을 실행한다.
-     - 기존 DB에 덮어쓸 때 UNIQUE가 PK와 따로 있는 테이블(`horoscopes (date, zodiac_sign)` · `user_devices.device_id` · 답변 `(question_date, device_id)` · 답글 `(answer_id, device_id)`)은, 백업 이후 같은 키로 **다른 id**의 행이 새로 생겼으면 충돌로 롤백된다. 그 행을 먼저 정리하고 다시 실행한다.
-     - 파일이 커서 SQL Editor가 거부하면 psql로 실행한다.
-  4. `90_recount.sql`: 테이블 사이의 파생 상태를 다시 맞춘다. 숨김 해제는 하지 않는다. 아래 "백업은 한 시점이 아니다" 참고.
-  5. `99_verify.sql`: 모든 mismatch가 0이어야 한다. 단 `rows_diff`는 전체 복원이면 0(건너뛴 고아 행은 기대값에서 뺀다), 기존 DB에 덮어썼거나 처리 이력으로 차단을 되살렸으면 그만큼 남는다.
-- **백업은 한 시점이 아니다.** `backup-tables.py`는 테이블을 순서대로 뜨므로 테이블 사이에 맞물린 상태가 어긋날 수 있다. 복원은 트리거를 끈 채 넣으니 이 상태를 `90_recount.sql`이 직접 맞추고 `99_verify.sql`이 확인한다. **테이블 사이에 맞물린 상태를 새로 만들면(트리거 · RPC) 두 파일에 같이 넣는다.** 지금 맞추는 것:
+     - 부모가 복원 시점 DB에 없는 자식 행은 건너뛴다(부모를 뜬 뒤 생긴 쌍). 부모가 대상 DB에 원래 있으면 그 밑에 넣는다.
+     - **부분 복원**: `--only 테이블,테이블`. cascade로 함께 사라지는 자식 테이블을 빼면 거절한다(답변 → 좋아요 · 신고 · 답글 · 답글 좋아요 · 답글 신고, 답글 → 답글 좋아요 · 답글 신고). 파생 상태 맞추기와 검사는 부분 복원에서도 항상 돈다.
+     - 기존 DB에 덮어쓸 때 UNIQUE가 PK와 따로 있는 테이블(`horoscopes (date, zodiac_sign)` · `user_devices.device_id` · 답변 `(question_date, device_id)` · 답글 `(answer_id, device_id)`)은, 백업 이후 같은 키로 **다른 id**의 행이 새로 생겼으면 충돌로 전체가 롤백된다. 그 행을 먼저 정리하고 다시 실행한다.
+  4. `verify.sql`: 같은 검사를 결과표로 본다. 집계 · 숨김 항목은 0이다. `rows_diff`는 빈 DB 전체 복원이면 0(건너뛴 고아 행은 기대값에서 뺀다), 기존 DB에 덮어썼다면 정보용이다.
+- **백업은 한 시점이 아니다.** `backup-tables.py`는 테이블을 순서대로 뜨므로 테이블 사이에 맞물린 상태가 어긋날 수 있다. 복원은 트리거를 끈 채 넣으니 이 상태를 `restore.sql`이 직접 맞추고 검사한다(`backup-to-sql.py`의 `RECONCILE_SQL` · `CHECKS`). **테이블 사이에 맞물린 상태를 새로 만들면(트리거 · RPC) 두 곳에 같이 넣는다.** 지금 맞추는 것:
 
-  | 맞물린 상태 | 어긋나는 경우 | 복원 후 처리 |
+  | 맞물린 상태 | 어긋나는 경우 | 복원 시 처리 |
   | --- | --- | --- |
   | 좋아요 · 신고 수 = 실제 행 수 | 답변을 뜬 뒤 좋아요 · 신고가 들어옴 | 행 수로 다시 셈 |
-  | 처리 이력 `removed` ⇒ 작성자가 차단 목록에 있음 | 차단 목록을 뜬 뒤 · 처리 이력 전에 차단 | 이력으로 차단을 되살림 |
-  | 차단 작성자의 글은 숨김 | 답변을 뜬 뒤 차단 | 차단 목록 기준으로 숨김 |
-  | 신고 수 ≥ 임계값(답변 4 · 답글 3) ⇒ 숨김 | 답변을 뜬 뒤 마지막 신고 | 임계값으로 숨김(임계값은 트리거 함수 본문의 `hide_threshold` 상수를 읽는다 — 그 줄 형식을 바꾸면 `hide_threshold.not_found`가 1이 된다) |
+  | 차단 작성자의 글은 숨김 | 답변을 뜬 뒤 차단 | `community_bans` 기준으로 숨김 |
+  | 신고 수 ≥ 임계값(답변 4 · 답글 3) ⇒ 숨김 | 답변을 뜬 뒤 마지막 신고 | 임계값으로 숨김(임계값은 트리거 함수 본문의 `hide_threshold` 상수를 읽는다 — 그 줄 형식을 바꾸면 검사의 `hide_threshold.not_found`로 복원이 롤백된다) |
   | 자식 행에는 부모가 있음(FK) | 답변을 뜬 뒤 답변 · 좋아요가 같이 생김 | 부모 없는 자식만 건너뜀 |
 
-  - 생성 컬럼은 테이블별로 뺀다(`backup-to-sql.py`의 `GENERATED_COLUMNS`). **`community_moderation_events.author_hash`는 같은 이름의 일반 컬럼이라 빼면 NOT NULL로 실패한다** — 이름만 보고 일괄 삭제하지 않는다.
-  - 테스트: `supabase/tests/backup-restore.test.mjs` — 실제 `backup-tables.py`로 뜨고(PGlite를 읽는 가짜 PostgREST, 1212행으로 페이지 · 청크 분할 포함) 변환 · 적용까지 왕복한다. 빈 DB 전체 복원 · where 절 사고 뒤 덮어쓰기 · cascade 부분 복원 · 시점 불일치(백업 두 번을 섞어 재현: 집계 · 임계값 숨김 · 백업 도중 차단 두 경우 · 부모 없는 자식) · 불완전 백업 거절(필수 테이블 누락 포함) · 0행 테이블 · 실패 롤백 · 트리거 상태(DISABLED · REPLICA · ALWAYS) 유지 · 역할별 권한. PGlite가 없으면 임시 폴더에 설치하고 `PGLITE_MODULE` · `PGLITE_PGCRYPTO`로 경로를 넘긴다(파일 상단 주석).
+  - **차단 여부의 근거는 `community_bans` 하나다.** 그래서 백업은 이 테이블을 **맨 마지막에** 뜬다 — 덤프 도중의 차단 · 해제가 가장 늦게 반영된다. 처리 이력(`removed`)으로 차단을 추론하지 않는다: 운영자가 `community_bans`에서 지워 해제한 차단이 되살아난다.
+  - 숨김 해제 · 차단 추가는 복원이 절대 하지 않는다.
+  - 생성 컬럼은 테이블별로 뺀다(`GENERATED_COLUMNS`). **`community_moderation_events.author_hash`는 같은 이름의 일반 컬럼이라 빼면 NOT NULL로 실패한다.**
+  - 테스트: `supabase/tests/backup-restore.test.mjs` — 실제 `backup-tables.py`로 뜨고(PGlite를 읽는 가짜 PostgREST, 1212행으로 페이지 · 청크 분할 포함) 변환 · 적용까지 왕복한다. 덤프 도중 운영 작업은 가짜 서버의 훅(`onFirstRead`)으로, 테이블별 시점 차이는 백업 두 번을 섞어 재현한다. 실행법은 파일 상단.
 - 신고 처리 SQL을 손으로 실행하는 구조라 `where` 절 사고가 이 백업이 막는 주된 시나리오다.
 
 ## 새 테이블을 만들면
 
-`.github/scripts/backup-tables.py`의 `BASE_TABLES`에 `(테이블, 정렬키)`를, `backup-to-sql.py`의 `RESTORE_TABLES`에 `(테이블, PK)`를 FK 순서에 맞춰 추가한다. 생성 컬럼이 있으면 `GENERATED_COLUMNS`, FK가 있으면 `PARENTS`, 다른 테이블과 맞물린 파생 상태가 있으면 `90_recount.sql` · `99_verify.sql`(위 표)도 고친다. 예전 백업에 없을 테이블이면 `OPTIONAL_TABLES`에 넣는다. 테스트의 `TABLES`도 같이 맞춘다. 정렬키는 PK 전체(합성 PK면 모든 컬럼). **빠뜨려도 백업은 조용히 성공한다** — 2026-12-18까지 `gogo_horoscopes` · `mezamashi_horoscopes` · `community_bans` · `community_moderation_events`가 이렇게 빠져 있었다. `service_role`에 SELECT 권한이 있어야 한다(→ supabase.md).
+`.github/scripts/backup-tables.py`의 `BASE_TABLES`에 `(테이블, 정렬키)`를, `backup-to-sql.py`의 `RESTORE_TABLES`에 `(테이블, PK)`를 FK 순서에 맞춰 추가한다. 생성 컬럼이 있으면 `GENERATED_COLUMNS`, FK가 있으면 `PARENTS`, 다른 테이블과 맞물린 파생 상태가 있으면 `RECONCILE_SQL` · `CHECKS`(위 표)도 고친다. 백업 구성이 바뀌면 manifest `version`을 올리고 복원기의 판정도 맞춘다. 테스트의 `TABLES`도 같이 맞춘다. 정렬키는 PK 전체(합성 PK면 모든 컬럼). **빠뜨려도 백업은 조용히 성공한다** — 2026-12-18까지 `gogo_horoscopes` · `mezamashi_horoscopes` · `community_bans` · `community_moderation_events`가 이렇게 빠져 있었다. `service_role`에 SELECT 권한이 있어야 한다(→ supabase.md).
