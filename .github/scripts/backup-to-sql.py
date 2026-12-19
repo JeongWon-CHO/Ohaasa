@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """복호화한 백업(backup/*.jsonl)을 복원용 SQL로 바꾼다.
 
-  python3 -I .github/scripts/backup-to-sql.py <backup 디렉터리> <출력 디렉터리> [--only 테이블,테이블]
+  python3 -I .github/scripts/backup-to-sql.py <backup> <출력 디렉터리> [--mode missing|overwrite] [--only 테이블,...]
+
+모드(빈 DB에 전체 복원하면 둘의 결과는 같다):
+  missing    (기본) 지금 DB에 없는 행만 넣는다. 남아 있는 행은 건드리지 않는다. 지워진 행을 되살릴 때.
+  overwrite  남아 있는 행도 백업 값으로 되돌린다(잘못된 UPDATE를 되돌릴 때). 단 관리 상태는 약해지지 않는다 —
+             hidden_at은 풀리지 않고, 처리 이력은 처리됨 → 대기로 돌아가지 않으며, 차단 행은 그대로 둔다.
 
 출력(출력 디렉터리는 새 폴더여야 한다):
-  restore.sql  **트랜잭션 하나.** 트리거 상태 기록 · 끄기 → 테이블별 PK upsert → 파생 상태 맞추기 →
-               트리거를 원래 상태로 → 정합성 검사(어긋나면 예외 → 전부 롤백) → commit.
+  restore.sql  **트랜잭션 하나.** 트리거 상태 기록 · 끄기 → 테이블별 insert → 이번 복원이 넣거나 바꾼 행에 한해
+               파생 상태 맞추기 → 트리거를 원래 상태로 → 같은 범위의 정합성 검사(어긋나면 예외 → 전부 롤백) → commit.
                커밋 전에는 다른 세션에 아무것도 보이지 않으므로 복원 도중 노출 공백이 없다.
-  verify.sql   같은 정합성 검사를 결과표로 보여준다(언제든 다시 실행해도 된다).
+  verify.sql   DB 전체 기준 정합성 보고(정보용). 운영자가 직접 내린 판단(신고가 남은 글을 다시 공개 등)도 잡힌다.
 
 PostgREST(service_role)로 되돌리지 않는 이유:
   - service_role은 최소 권한이라 upsert가 막힌다(답변 UPDATE · 좋아요 INSERT 등이 없다).
@@ -18,12 +23,12 @@ PostgREST(service_role)로 되돌리지 않는 이유:
 RECONCILE_SQL과 CHECKS에 같이 넣는다(→ .agents/notes/backup.md).
 """
 
+import argparse
 import json
 import os
 import secrets
-import sys
 
-# 부모 → 자식 순서(FK). 값은 PK(= ON CONFLICT 대상). 새 테이블을 백업에 넣으면 여기에도 넣는다.
+# 부모 → 자식 순서(FK). 값은 PK(= overwrite의 ON CONFLICT 대상). 새 테이블을 백업에 넣으면 여기에도 넣는다.
 RESTORE_TABLES = [
     ("horoscopes", ["id"]),
     ("user_devices", ["id"]),
@@ -61,6 +66,37 @@ GENERATED_COLUMNS = {
     "question_answer_replies": {"author_hash"},
 }
 
+# overwrite에서 관리 상태가 약해지지 않게 하는 병합 규칙(t = 지금 DB 행, excluded = 백업 행).
+#   숨김은 어느 쪽이든 숨겨져 있으면 숨김. 처리 이력은 진행 방향(대기 → 처리됨)으로만 움직인다.
+MERGE = {
+    "question_answers": {"hidden_at": "coalesce(t.hidden_at, excluded.hidden_at)"},
+    "question_answer_replies": {"hidden_at": "coalesce(t.hidden_at, excluded.hidden_at)"},
+    "community_moderation_events": {
+        "status": "case when t.status <> 'pending' then t.status else excluded.status end",
+        "resolved_at": "case when t.status <> 'pending' then t.resolved_at else excluded.resolved_at end",
+        "resolution_note": "case when t.status <> 'pending' then t.resolution_note else excluded.resolution_note end",
+        "notified_at": "coalesce(t.notified_at, excluded.notified_at)",
+    },
+}
+# overwrite에서도 남아 있는 행을 바꾸지 않는 테이블. 차단의 사유 · 시각은 지금 DB가 맞다.
+KEEP_EXISTING = {"community_bans"}
+
+# 이번 복원이 넣거나 바꾼 행을 모은다. 파생 상태 보정과 검사는 이 범위에서만 한다.
+#   테이블 → (모을 임시 테이블, 반환할 컬럼, 새로 넣은 행인지 기록할지)
+AFFECTS = {
+    "question_answers": ("_affected_answers", "id", True),
+    "question_answer_likes": ("_affected_answers", "answer_id", False),
+    "question_answer_reports": ("_affected_answers", "answer_id", False),
+    "question_answer_replies": ("_affected_replies", "id", True),
+    "question_answer_reply_likes": ("_affected_replies", "reply_id", False),
+    "question_answer_reply_reports": ("_affected_replies", "reply_id", False),
+    "community_bans": ("_affected_bans", "device_id", True),
+}
+AFFECTED_TABLES = """\
+create temp table _affected_answers (id uuid, inserted boolean) on commit drop;
+create temp table _affected_replies (id uuid, inserted boolean) on commit drop;
+create temp table _affected_bans (id text, inserted boolean) on commit drop;"""
+
 # SQL 문장 하나에 넣는 행 수.
 CHUNK = 500
 
@@ -70,42 +106,58 @@ THRESHOLD = """(select substring(prosrc from 'hide_threshold constant int := (\\
 ANSWER_THRESHOLD = THRESHOLD.format(fn="sync_answer_report_count")
 REPLY_THRESHOLD = THRESHOLD.format(fn="sync_reply_report_count")
 
-# 테이블 사이에 맞물린 파생 상태를 맞춘다. 숨김 해제 · 차단 추가는 하지 않는다.
-#   차단 여부의 근거는 community_bans 하나다. 백업은 이 테이블을 마지막에 뜨므로 차단 · 해제가 가장
-#   늦게 반영돼 있다. 처리 이력(removed)으로 차단을 되살리지 않는다 — 운영자가 해제한 차단이 살아난다.
+# 범위: 이번 복원이 건드린 답변 · 답글, 그리고 이번에 새로 들어간 차단의 작성자 글.
+A_SCOPE = "(id in (select id from _affected_answers) or device_id::text in (select id from _affected_bans where inserted))"
+R_SCOPE = "(id in (select id from _affected_replies) or device_id::text in (select id from _affected_bans where inserted))"
+A_NEW = "id in (select id from _affected_answers where inserted)"
+R_NEW = "id in (select id from _affected_replies where inserted)"
+
+# 테이블 사이에 맞물린 파생 상태를 맞춘다. 숨김 해제 · 차단 추가 · 범위 밖 행 변경은 하지 않는다.
+#   - 차단 여부의 근거는 community_bans 하나다. 백업은 이 테이블을 마지막에 뜨므로 덤프 도중의 차단 ·
+#     해제가 가장 늦게 반영된다. 처리 이력(removed)으로 차단을 추론하지 않는다(해제한 차단이 살아난다).
+#   - 신고 임계값 숨김은 이번에 **새로 넣은** 글에만 한다. 남아 있던 글의 공개 여부는 운영자 판단일 수 있다.
 RECONCILE_SQL = f"""\
 update public.question_answers a
    set like_count = (select count(*) from public.question_answer_likes l where l.answer_id = a.id),
-       report_count = (select count(*) from public.question_answer_reports r where r.answer_id = a.id);
+       report_count = (select count(*) from public.question_answer_reports r where r.answer_id = a.id)
+ where a.id in (select id from _affected_answers);
 update public.question_answer_replies p
    set like_count = (select count(*) from public.question_answer_reply_likes l where l.reply_id = p.id),
-       report_count = (select count(*) from public.question_answer_reply_reports r where r.reply_id = p.id);
+       report_count = (select count(*) from public.question_answer_reply_reports r where r.reply_id = p.id)
+ where p.id in (select id from _affected_replies);
 
 -- 차단된 작성자의 글은 숨긴다(guard_community_content · resolve_community_event와 같은 규칙).
 update public.question_answers set hidden_at = now()
- where hidden_at is null and device_id::text in (select device_id from public.community_bans);
+ where hidden_at is null and device_id::text in (select device_id from public.community_bans) and {A_SCOPE};
 update public.question_answer_replies set hidden_at = now()
- where hidden_at is null and device_id::text in (select device_id from public.community_bans);
+ where hidden_at is null and device_id::text in (select device_id from public.community_bans) and {R_SCOPE};
 
--- 신고 수가 임계값에 닿았는데 숨겨지지 않은 글을 숨긴다(트리거와 같은 규칙).
+-- 새로 넣은 글 중 신고 수가 임계값에 닿았는데 숨겨지지 않은 글을 숨긴다(트리거와 같은 규칙).
 update public.question_answers set hidden_at = now()
- where hidden_at is null and report_count >= {ANSWER_THRESHOLD};
+ where hidden_at is null and report_count >= {ANSWER_THRESHOLD} and {A_NEW};
 update public.question_answer_replies set hidden_at = now()
- where hidden_at is null and report_count >= {REPLY_THRESHOLD};
+ where hidden_at is null and report_count >= {REPLY_THRESHOLD} and {R_NEW};
 """
 
-# (이름, 어긋난 행 수를 세는 SQL). 전부 0이어야 한다. restore.sql은 하나라도 0이 아니면 롤백한다.
-CHECKS = [
-    ("answers.like_count", "select count(*) from public.question_answers a where like_count <> (select count(*) from public.question_answer_likes l where l.answer_id = a.id)"),
-    ("answers.report_count", "select count(*) from public.question_answers a where report_count <> (select count(*) from public.question_answer_reports r where r.answer_id = a.id)"),
-    ("replies.like_count", "select count(*) from public.question_answer_replies p where like_count <> (select count(*) from public.question_answer_reply_likes l where l.reply_id = p.id)"),
-    ("replies.report_count", "select count(*) from public.question_answer_replies p where report_count <> (select count(*) from public.question_answer_reply_reports r where r.reply_id = p.id)"),
-    ("answers.banned_author_visible", "select count(*) from public.question_answers where hidden_at is null and device_id::text in (select device_id from public.community_bans)"),
-    ("replies.banned_author_visible", "select count(*) from public.question_answer_replies where hidden_at is null and device_id::text in (select device_id from public.community_bans)"),
-    ("hide_threshold.not_found", f"select (case when {ANSWER_THRESHOLD} is null then 1 else 0 end) + (case when {REPLY_THRESHOLD} is null then 1 else 0 end)"),
-    ("answers.should_be_hidden", f"select count(*) from public.question_answers where hidden_at is null and report_count >= {ANSWER_THRESHOLD}"),
-    ("replies.should_be_hidden", f"select count(*) from public.question_answer_replies where hidden_at is null and report_count >= {REPLY_THRESHOLD}"),
-]
+
+def checks(scoped: bool) -> list:
+    """(이름, 어긋난 행 수 SQL). scoped면 이번 복원 범위만, 아니면 DB 전체(verify.sql)."""
+    a = f" and {A_SCOPE}" if scoped else ""
+    r = f" and {R_SCOPE}" if scoped else ""
+    a_new = f" and {A_NEW}" if scoped else ""
+    r_new = f" and {R_NEW}" if scoped else ""
+    return [
+        ("answers.like_count", f"select count(*) from public.question_answers a where like_count <> (select count(*) from public.question_answer_likes l where l.answer_id = a.id){a}"),
+        ("answers.report_count", f"select count(*) from public.question_answers a where report_count <> (select count(*) from public.question_answer_reports r where r.answer_id = a.id){a}"),
+        ("replies.like_count", f"select count(*) from public.question_answer_replies p where like_count <> (select count(*) from public.question_answer_reply_likes l where l.reply_id = p.id){r}"),
+        ("replies.report_count", f"select count(*) from public.question_answer_replies p where report_count <> (select count(*) from public.question_answer_reply_reports r where r.reply_id = p.id){r}"),
+        ("answers.banned_author_visible", f"select count(*) from public.question_answers where hidden_at is null and device_id::text in (select device_id from public.community_bans){a}"),
+        ("replies.banned_author_visible", f"select count(*) from public.question_answer_replies where hidden_at is null and device_id::text in (select device_id from public.community_bans){r}"),
+        ("hide_threshold.not_found", f"select (case when {ANSWER_THRESHOLD} is null then 1 else 0 end) + (case when {REPLY_THRESHOLD} is null then 1 else 0 end)"),
+        ("answers.over_threshold_visible", f"select count(*) from public.question_answers where hidden_at is null and report_count >= {ANSWER_THRESHOLD}{a_new}"),
+        ("replies.over_threshold_visible", f"select count(*) from public.question_answer_replies where hidden_at is null and report_count >= {REPLY_THRESHOLD}{r_new}"),
+    ]
+
 
 # 파생 상태를 고칠 때 건드리는 테이블. 이 테이블들의 트리거도 복원 동안 꺼 둔다.
 RECONCILE_TABLES = ["question_answers", "question_answer_replies"]
@@ -142,7 +194,19 @@ def triggers_restore(table: str) -> list:
     ]
 
 
-def upsert_sql(table: str, pk: list, rows: list) -> list:
+def on_conflict_sql(table: str, pk: list, columns: list, mode: str) -> str:
+    # missing: 어떤 UNIQUE와 충돌하든 그 행은 건너뛴다(지금 DB 행이 이긴다).
+    if mode == "missing" or table in KEEP_EXISTING:
+        return "on conflict do nothing"
+    updates = [c for c in columns if c not in pk]
+    if not updates:
+        return "on conflict do nothing"
+    merge = MERGE.get(table, {})
+    sets = ", ".join(f"{quote_ident(c)} = {merge.get(c, f'excluded.{quote_ident(c)}')}" for c in updates)
+    return f"on conflict ({', '.join(quote_ident(c) for c in pk)}) do update set {sets}"
+
+
+def insert_sql(table: str, pk: list, rows: list, mode: str) -> list:
     generated = GENERATED_COLUMNS.get(table, set())
     columns = sorted({k for row in rows for k in row} - generated)
     missing = [c for c in pk if c not in columns]
@@ -150,14 +214,8 @@ def upsert_sql(table: str, pk: list, rows: list) -> list:
         raise SystemExit(f"{table}: 백업에 PK 컬럼이 없습니다: {', '.join(missing)}")
 
     cols = ", ".join(quote_ident(c) for c in columns)
-    conflict = ", ".join(quote_ident(c) for c in pk)
-    updates = [c for c in columns if c not in pk]
-    on_conflict = (
-        "do update set " + ", ".join(f"{quote_ident(c)} = excluded.{quote_ident(c)}" for c in updates)
-        if updates
-        else "do nothing"
-    )
     target = f"public.{quote_ident(table)}"
+    conflict = on_conflict_sql(table, pk, columns, mode)
     # 부모가 복원 시점 DB에 없는 자식 행은 넣지 않는다(부모를 뜬 뒤 생긴 쌍은 자식만 백업에 들어간다).
     # 같은 트랜잭션에서 먼저 넣은 부모와, 복원 대상 DB에 원래 있던 부모를 모두 본다.
     parent = PARENTS.get(table)
@@ -166,8 +224,9 @@ def upsert_sql(table: str, pk: list, rows: list) -> list:
         if parent
         else ""
     )
+    affects = AFFECTS.get(table)
 
-    out = [f"-- {table}: {len(rows)} rows"]
+    out = [f"-- {table}: {len(rows)} rows ({mode})"]
     for i in range(0, len(rows), CHUNK):
         payload = json.dumps(
             [{k: v for k, v in r.items() if k not in generated} for r in rows[i : i + CHUNK]],
@@ -176,32 +235,41 @@ def upsert_sql(table: str, pk: list, rows: list) -> list:
         tag = "r" + secrets.token_hex(8)
         while f"${tag}$" in payload:
             tag = "r" + secrets.token_hex(8)
-        out.append(
-            f"insert into {target} ({cols})\n"
+        statement = (
+            f"insert into {target} as t ({cols})\n"
             f"select {cols} from jsonb_populate_recordset(null::{target}, ${tag}${payload}${tag}$::jsonb) x{orphan_filter}\n"
-            f"on conflict ({conflict}) {on_conflict};"
+            f"{conflict}"
         )
+        if affects:
+            sink, column, track_new = affects
+            # 실제로 들어가거나 바뀐 행만 반환된다(do nothing으로 건너뛴 행은 범위에 들지 않는다).
+            inserted = "(xmax = 0)" if track_new else "false"
+            statement = (
+                f"with w as (\n{statement}\nreturning {quote_ident(column)} as id, {inserted} as inserted\n)\n"
+                f"insert into {sink} select id, inserted from w"
+            )
+        out.append(statement + ";")
     return out
 
 
 def assert_sql() -> str:
     lines = ["do $chk$\ndeclare n bigint; bad text := '';\nbegin"]
-    for name, query in CHECKS:
+    for name, query in checks(scoped=True):
         lines.append(f"  execute $q${query}$q$ into n;\n  if n <> 0 then bad := bad || ' {name}=' || n; end if;")
     lines.append("  if bad <> '' then raise exception 'RESTORE_CHECK_FAILED:%', bad; end if;\nend\n$chk$;")
     return "\n".join(lines)
 
 
 def verify_sql(row_diffs: list) -> str:
-    parts = [f"select '{name}' as check, ({query}) as mismatch" for name, query in CHECKS]
+    parts = [f"select '{name}' as check, ({query}) as mismatch" for name, query in checks(scoped=False)]
     parts += [
         f"select 'rows_diff.{table}', abs((select count(*) from public.{quote_ident(table)}) - {expected})"
         for table, expected in row_diffs
     ]
     return (
-        "-- 집계 · 숨김 항목은 0이어야 한다(restore.sql이 이미 강제한다).\n"
-        "-- rows_diff는 현재 행 수와 기대 행 수의 차이다. 빈 DB에 전체 복원했다면 0, 기존 DB에 덮어썼다면\n"
-        "-- 백업 이후 생긴 행(복원은 행을 지우지 않는다)과 원래 있던 부모 밑에 들어간 자식 행만큼 남는다.\n"
+        "-- DB 전체 기준 보고(정보용). restore.sql은 자기가 건드린 범위를 이미 검사했다.\n"
+        "-- 여기서 0이 아닌 항목은 복원 전부터 있던 상태이거나 운영자 판단(신고가 남은 글을 다시 공개 등)일 수 있다.\n"
+        "-- rows_diff는 현재 행 수와 기대 행 수의 차이다. 빈 DB에 전체 복원했다면 0이다.\n"
         + "\nunion all\n".join(parts)
         + ";\n"
     )
@@ -258,12 +326,12 @@ def descendants(table: str) -> set:
     return out
 
 
-def parse_only(args: list):
-    if not args:
+def parse_only(value):
+    if value is None:
         return None
-    if len(args) != 2 or args[0] != "--only":
-        raise SystemExit("usage: backup-to-sql.py <backup> <out> [--only 테이블,테이블]")
-    only = {t.strip() for t in args[1].split(",") if t.strip()}
+    only = {t.strip() for t in value.split(",") if t.strip()}
+    if not only:
+        raise SystemExit("--only가 비어 있습니다.")
     unknown = sorted(only - {t for t, _ in RESTORE_TABLES})
     if unknown:
         raise SystemExit(f"알 수 없는 테이블: {', '.join(unknown)}")
@@ -275,25 +343,35 @@ def parse_only(args: list):
 
 
 def main() -> None:
-    if len(sys.argv) < 3:
-        raise SystemExit("usage: backup-to-sql.py <backup 디렉터리> <출력 디렉터리> [--only 테이블,테이블]")
-    src, dst = sys.argv[1], sys.argv[2]
-    only = parse_only(sys.argv[3:])
+    parser = argparse.ArgumentParser(description="백업 JSONL → 복원 SQL")
+    parser.add_argument("backup")
+    parser.add_argument("out")
+    parser.add_argument("--mode", choices=["missing", "overwrite"], default="missing")
+    parser.add_argument("--only")
+    args = parser.parse_args()
+    only = parse_only(args.only)
 
     # 이전 실행의 SQL이 섞이면 지금 백업에 없는 데이터가 들어간다. 빈 폴더만 받는다.
-    if os.path.exists(dst) and (not os.path.isdir(dst) or os.listdir(dst)):
-        raise SystemExit(f"출력 디렉터리가 비어 있지 않습니다: {dst} (새 폴더를 지정한다)")
+    if os.path.exists(args.out) and (not os.path.isdir(args.out) or os.listdir(args.out)):
+        raise SystemExit(f"출력 디렉터리가 비어 있지 않습니다: {args.out} (새 폴더를 지정한다)")
 
-    data = load_backup(src)
+    data = load_backup(args.backup)
     if only is not None:
         not_in_backup = sorted(only - set(data))
         if not_in_backup:
             raise SystemExit(f"--only 테이블이 이 백업에 없습니다: {', '.join(not_in_backup)}")
     selected = [(t, pk) for t, pk in RESTORE_TABLES if t in data and (only is None or t in only)]
+    if not any(data[t] for t, _ in selected):
+        raise SystemExit("복원할 행이 없습니다(선택한 테이블이 모두 0행).")
 
     names = [t for t, _ in selected]
     guarded = names + [t for t in RECONCILE_TABLES if t not in names]
-    body = ["-- 트랜잭션 하나다. 실패하면 아무것도 바뀌지 않는다. psql: psql -v ON_ERROR_STOP=1 -f restore.sql", "begin;"]
+    body = [
+        f"-- mode={args.mode}. 트랜잭션 하나다. 실패하면 아무것도 바뀌지 않는다.",
+        "-- psql: psql -v ON_ERROR_STOP=1 -f restore.sql",
+        "begin;",
+        AFFECTED_TABLES,
+    ]
     for table in guarded:
         body += triggers_off(table)
 
@@ -313,20 +391,20 @@ def main() -> None:
             kept_ids[table] = {r.get("id") for r in rows}
         row_diffs.append((table, expected))
         if rows:
-            body += upsert_sql(table, pk, rows)
+            body += insert_sql(table, pk, rows, args.mode)
         print(f"  {table:<32} {len(rows):>6} rows")
 
-    body += ["-- 테이블 사이의 파생 상태", RECONCILE_SQL]
+    body += ["-- 테이블 사이의 파생 상태(이번 복원이 건드린 범위만)", RECONCILE_SQL]
     for table in guarded:
         body += triggers_restore(table)
     body += [assert_sql(), "commit;", ""]
 
-    os.makedirs(dst, exist_ok=True)
-    with open(os.path.join(dst, "restore.sql"), "w", encoding="utf-8") as f:
+    os.makedirs(args.out, exist_ok=True)
+    with open(os.path.join(args.out, "restore.sql"), "w", encoding="utf-8") as f:
         f.write("\n".join(body))
-    with open(os.path.join(dst, "verify.sql"), "w", encoding="utf-8") as f:
+    with open(os.path.join(args.out, "verify.sql"), "w", encoding="utf-8") as f:
         f.write(verify_sql(row_diffs))
-    print(f"→ {dst}/restore.sql · verify.sql")
+    print(f"→ {args.out}/restore.sql · verify.sql (mode={args.mode})")
 
 
 if __name__ == "__main__":

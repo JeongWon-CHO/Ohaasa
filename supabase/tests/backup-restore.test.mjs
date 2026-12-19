@@ -174,9 +174,10 @@ async function dump(db, dir, onFirstRead) {
 }
 
 let outCount = 0;
-function convert(backupDir, only) {
+function convert(backupDir, only, mode) {
   const outDir = join(backupDir, '..', `sql-${++outCount}`);
-  execFileSync('python3', ['-I', converter, backupDir, outDir, ...(only ? ['--only', only.join(',')] : [])], { stdio: 'pipe' });
+  const args = [...(only ? ['--only', only.join(',')] : []), ...(mode ? ['--mode', mode] : [])];
+  execFileSync('python3', ['-I', converter, backupDir, outDir, ...args], { stdio: 'pipe' });
   return outDir;
 }
 
@@ -191,9 +192,11 @@ async function apply(db, sqlDir) {
 const rejectsConvert = (src, args, pattern) =>
   assert.throws(() => execFileSync('python3', ['-I', converter, src, ...args], { stdio: 'pipe' }), (e) => pattern.test(String(e.stderr)));
 
-function assertVerified(rows, { allowRowsDiff = false } = {}) {
+// rows는 verify.sql(DB 전체 기준 보고). allow는 운영자 판단처럼 0이 아니어도 되는 항목.
+function assertVerified(rows, { allowRowsDiff = false, allow = [] } = {}) {
   for (const row of rows) {
     if (allowRowsDiff && row.check.startsWith('rows_diff.')) continue;
+    if (allow.includes(row.check)) continue;
     assert.equal(Number(row.mismatch), 0, row.check);
   }
 }
@@ -271,7 +274,7 @@ test('빈 DB(전체 마이그레이션)에 복원하면 모든 테이블이 백�
   });
 });
 
-test('where 절 사고(삭제 · 수정) 뒤 덮어쓰면 백업 상태로 돌아가고 카운트 · 이벤트가 늘지 않는다', async () => {
+test('where 절 사고(삭제 · 수정) 뒤 overwrite로 덮어쓰면 백업 상태로 돌아가고 카운트 · 이벤트가 늘지 않는다', async () => {
   await withBackup(async ({ source, backupDir, before, ids }) => {
     const triggersBefore = await triggerStates(source);
     await source.query(`delete from question_answers where id = $1`, [ids.a1]); // likes · reports · replies cascade
@@ -279,7 +282,7 @@ test('where 절 사고(삭제 · 수정) 뒤 덮어쓰면 백업 상태로 돌�
     await source.exec(`update user_devices set notifications_enabled = false; delete from community_bans;
                        update community_moderation_events set status = 'pending', resolved_at = null, resolution_note = null;`);
 
-    assertVerified(await apply(source, convert(backupDir)));
+    assertVerified(await apply(source, convert(backupDir, undefined, 'overwrite')));
     const after = await snapshot(source);
     for (const [table] of TABLES) assert.deepEqual(after[table], before[table], table);
     assert.deepEqual(await triggerStates(source), triggersBefore);
@@ -579,5 +582,73 @@ test('REPLICA · ALWAYS 트리거 상태도 복원 후 그대로다', async () =
     } finally {
       await target.close();
     }
+  });
+});
+
+test('관리 상태는 복원으로 약해지지 않는다: 백업 이후 숨긴 글 · 처리한 신고 · 보낸 알림이 그대로다', async () => {
+  for (const mode of ['missing', 'overwrite']) {
+    await withBackup(async ({ source, backupDir, ids }) => {
+      // 백업 이후 운영자가 a2를 숨기고, 대기 중이던 처리 이력을 기각하고, 알림 발송을 기록한다.
+      await source.query(`update question_answers set hidden_at = '2026-12-19T00:00:00Z' where id = $1`, [ids.a2]);
+      const pending = (await source.query(`select id from community_moderation_events where status = 'pending' limit 1`)).rows[0].id;
+      await source.query(`select resolve_community_event($1, 'dismiss', '검토 완료')`, [pending]);
+      await source.exec(`update community_moderation_events set notified_at = '2026-12-19T01:00:00Z'`);
+      await source.query(`update community_bans set reason = '사유 갱신'`);
+
+      assertVerified(await apply(source, convert(backupDir, undefined, mode)), { allowRowsDiff: true });
+      assert.ok((await source.query(`select hidden_at from question_answers where id = $1`, [ids.a2])).rows[0].hidden_at, `${mode}: 숨김 유지`);
+      const event = (await source.query(`select status, resolution_note from community_moderation_events where id = $1`, [pending])).rows[0];
+      assert.deepEqual(event, { status: 'dismissed', resolution_note: '검토 완료' }, `${mode}: 처리 상태 유지`);
+      assert.equal((await source.query(`select count(*)::int n from community_moderation_events where notified_at is null`)).rows[0].n, 0, `${mode}: 알림 재발송 없음`);
+      assert.equal((await source.query(`select reason from community_bans`)).rows[0].reason, '사유 갱신', `${mode}: 차단 행 유지`);
+    });
+  }
+});
+
+test('부분 복원은 범위 밖을 건드리지 않는다: 운세만 복원해도 운영자가 다시 공개한 글은 그대로다', async () => {
+  await withBackup(async ({ source, dir, ids }) => {
+    // a2에 신고 4건 → 자동 숨김. 운영자가 검토 후 신고는 남겨 둔 채 다시 공개한다.
+    await source.exec('set role anon');
+    for (const n of [70, 71, 72, 73]) await source.query(`insert into question_answer_reports (answer_id, device_id, reason) values ($1, $2, 'other')`, [ids.a2, device(n)]);
+    await source.exec('reset role');
+    await source.query(`update question_answers set hidden_at = null where id = $1`, [ids.a2]);
+    const backupDir = await dump(source, join(dir, 'reviewed'));
+    await source.exec(`delete from horoscopes where date >= '2026-03-01'`);
+
+    // verify.sql(전체 보고)에는 운영자가 다시 공개한 a2가 잡히는 게 맞다. restore.sql은 범위 밖이라 막지 않는다.
+    const reviewed = { allowRowsDiff: true, allow: ['answers.over_threshold_visible'] };
+    assertVerified(await apply(source, convert(backupDir, ['horoscopes'])), reviewed);
+    assert.equal((await source.query(`select count(*)::int n from horoscopes`)).rows[0].n, 1212);
+    assert.equal((await source.query(`select hidden_at from question_answers where id = $1`, [ids.a2])).rows[0].hidden_at, null);
+
+    // 전체 복원(missing)이라도 남아 있던 글은 건드리지 않는다.
+    assertVerified(await apply(source, convert(backupDir)), reviewed);
+    assert.equal((await source.query(`select hidden_at from question_answers where id = $1`, [ids.a2])).rows[0].hidden_at, null);
+  });
+});
+
+test('빈 선택은 거절한다', async () => {
+  await withBackup(async ({ dir, backupDir }) => {
+    rejectsConvert(backupDir, [join(dir, 'empty-only'), '--only', ','], /--only가 비어 있습니다/);
+    await rewriteJsonl(backupDir, 'gogo_horoscopes', () => []);
+    rejectsConvert(backupDir, [join(dir, 'zero-rows'), '--only', 'gogo_horoscopes'], /복원할 행이 없습니다/);
+  });
+});
+
+test('missing 모드는 남아 있는 행을 건드리지 않고, 다른 UNIQUE와 충돌하는 행은 건너뛴다', async () => {
+  await withBackup(async ({ source, backupDir }) => {
+    // 백업 이후: 기기 1은 푸시 토큰이 바뀌었고, 기기 2는 지워졌다가 새 id로 다시 등록됐다.
+    await source.query(`update user_devices set push_token = 'ExponentPushToken[new]' where device_id = $1`, [device(1)]);
+    await source.query(`delete from user_devices where device_id = $1`, [device(2)]);
+    await source.query(`insert into user_devices (device_id, zodiac_sign) values ($1, 'pisces')`, [device(2)]);
+    await source.query(`delete from horoscopes where date = '2026-01-01'`);
+
+    assertVerified(await apply(source, convert(backupDir)), { allowRowsDiff: true });
+    const devices = (await source.query(`select device_id, push_token, zodiac_sign from user_devices order by device_id`)).rows;
+    assert.deepEqual(devices, [
+      { device_id: device(1), push_token: 'ExponentPushToken[new]', zodiac_sign: 'leo' },
+      { device_id: device(2), push_token: null, zodiac_sign: 'pisces' },
+    ]);
+    assert.equal((await source.query(`select count(*)::int n from horoscopes`)).rows[0].n, 1212, '지워진 행은 되살린다');
   });
 });
