@@ -14,10 +14,16 @@ PostgREST(service_role)로 되돌리지 않는 이유:
 출력(출력 디렉터리는 새 폴더여야 한다):
   NN_<table>.sql  테이블별 한 트랜잭션. 트리거 상태를 기록하고 끈 뒤 → PK 기준 upsert → 트리거마다
                   원래 상태로 되돌린다(꺼져 있던 웹훅은 꺼진 채로). 행을 지우지는 않는다.
-  90_recount.sql  좋아요 · 신고 수를 실제 행 수로 맞추고, 임계값을 넘었는데 안 숨겨진 글을 숨긴다.
-  99_verify.sql   집계 · 숨김 · 행 수 정합성을 확인한다.
+                  부모가 없는 자식 행(부모를 뜬 뒤 생긴 쌍)은 건너뛴다.
+  90_recount.sql  테이블 사이의 파생 상태를 다시 맞춘다 — 좋아요 · 신고 수, 처리 이력 → 차단 목록,
+                  차단 작성자 숨김, 신고 임계값 숨김. 숨김 해제는 하지 않는다.
+  99_verify.sql   위 정합성과 행 수를 확인한다.
 
-manifest와 파일이 어긋나면(파일 누락 · 행 수 불일치 · manifest에 없는 파일) SQL을 만들지 않는다.
+백업은 한 시점의 스냅샷이 아니다(테이블을 차례로 뜬다). 테이블 사이에 맞물린 상태를 새로 만들면
+90_recount.sql과 99_verify.sql에 같이 넣는다(→ .agents/notes/backup.md).
+
+manifest와 파일이 어긋나거나(파일 누락 · 행 수 불일치 · manifest에 없는 파일) 필수 테이블이 빠졌거나
+비어 있으면 SQL을 만들지 않는다.
 
 절차와 주의는 .agents/notes/backup.md.
 """
@@ -45,6 +51,21 @@ RESTORE_TABLES = [
     ("community_moderation_events", ["id"]),
 ]
 
+# 2026-12-18 이전 백업에는 없던 테이블. 이것만 빠져 있어도 된다(경고만). 나머지는 반드시 있어야 한다.
+OPTIONAL_TABLES = {"gogo_horoscopes", "mezamashi_horoscopes", "community_bans", "community_moderation_events"}
+# 0행이면 백업이 잘못된 것이다(backup-tables.py의 MUST_HAVE_ROWS와 같다).
+MUST_HAVE_ROWS = {"horoscopes", "user_devices"}
+
+# 외래 키: 자식 테이블 → (자식 컬럼, 부모 테이블, 부모 컬럼). 백업은 테이블마다 뜬 시점이 달라서
+# 부모를 뜬 뒤 생긴 부모 · 자식 쌍은 자식만 백업에 들어간다. 그런 행은 복원 시점에 부모가 없으면 건너뛴다.
+PARENTS = {
+    "question_answer_likes": ("answer_id", "question_answers", "id"),
+    "question_answer_reports": ("answer_id", "question_answers", "id"),
+    "question_answer_replies": ("answer_id", "question_answers", "id"),
+    "question_answer_reply_likes": ("reply_id", "question_answer_replies", "id"),
+    "question_answer_reply_reports": ("reply_id", "question_answer_replies", "id"),
+}
+
 # 생성 컬럼은 INSERT에 넣을 수 없다. 서버가 같은 식으로 다시 계산한다.
 # 테이블별로 적는다 — community_moderation_events.author_hash는 같은 이름의 **일반** 컬럼이라 빼면 안 된다.
 GENERATED_COLUMNS = {
@@ -70,6 +91,21 @@ update public.question_answers a
 update public.question_answer_replies p
    set like_count = (select count(*) from public.question_answer_reply_likes l where l.reply_id = p.id),
        report_count = (select count(*) from public.question_answer_reply_reports r where r.reply_id = p.id);
+
+-- 처리 이력이 '차단(removed)'인데 차단 목록에 없는 작성자를 되살린다. 차단 목록을 뜬 뒤 · 처리 이력을
+-- 뜨기 전에 관리자가 차단하면 생긴다(resolve_community_event는 차단 · 숨김 · removed를 한 번에 한다).
+insert into public.community_bans (device_id, reason, banned_at)
+select distinct on (author_device_id) author_device_id, coalesce(resolution_note, 'restored'), coalesce(resolved_at, now())
+  from public.community_moderation_events
+ where status = 'removed'
+ order by author_device_id, resolved_at
+on conflict (device_id) do nothing;
+
+-- 차단된 작성자의 글은 신고 수와 무관하게 숨긴다(guard_community_content · resolve_community_event와 같은 규칙).
+update public.question_answers set hidden_at = now()
+ where hidden_at is null and device_id::text in (select device_id from public.community_bans);
+update public.question_answer_replies set hidden_at = now()
+ where hidden_at is null and device_id::text in (select device_id from public.community_bans);
 
 -- 신고 수가 임계값에 닿았는데 숨겨지지 않은 글은 트리거와 같은 규칙으로 숨긴다.
 -- 숨김 해제는 하지 않는다(트리거도 자동 복구하지 않는다).
@@ -100,6 +136,16 @@ select 'replies.report_count', count(*)
 union all
 select 'hide_threshold.not_found', (case when {ANSWER_THRESHOLD} is null then 1 else 0 end)
                                  + (case when {REPLY_THRESHOLD} is null then 1 else 0 end)
+union all
+select 'answers.banned_author_visible', count(*)
+  from public.question_answers where hidden_at is null and device_id::text in (select device_id from public.community_bans)
+union all
+select 'replies.banned_author_visible', count(*)
+  from public.question_answer_replies where hidden_at is null and device_id::text in (select device_id from public.community_bans)
+union all
+select 'events.removed_author_not_banned', count(distinct author_device_id)
+  from public.community_moderation_events e
+ where status = 'removed' and not exists (select 1 from public.community_bans b where b.device_id = e.author_device_id)
 union all
 select 'answers.should_be_hidden', count(*)
   from public.question_answers where hidden_at is null and report_count >= {ANSWER_THRESHOLD}
@@ -135,7 +181,7 @@ def triggers_restore(table: str) -> list:
 
 
 def recount_sql() -> str:
-    tables = ["question_answers", "question_answer_replies"]
+    tables = ["question_answers", "question_answer_replies", "community_bans"]
     lines = ["begin;"]
     for t in tables:
         lines += triggers_off(t)
@@ -156,6 +202,13 @@ def read_rows(path: str) -> list:
 
 
 def table_sql(table: str, pk: list, rows: list) -> str:
+    parent = PARENTS.get(table)
+    # 부모가 복원 시점 DB에 없는 자식 행은 넣지 않는다. FK 오류로 테이블 전체가 롤백되는 대신 그 행만 빠진다.
+    orphan_filter = (
+        f"\n where exists (select 1 from public.{quote_ident(parent[1])} p where p.{quote_ident(parent[2])} = x.{quote_ident(parent[0])})"
+        if parent
+        else ""
+    )
     generated = GENERATED_COLUMNS.get(table, set())
     columns = sorted({k for row in rows for k in row} - generated)
     missing = [c for c in pk if c not in columns]
@@ -189,7 +242,7 @@ def table_sql(table: str, pk: list, rows: list) -> str:
             tag = "r" + secrets.token_hex(8)
         out.append(
             f"insert into {target} ({cols})\n"
-            f"select {cols} from jsonb_populate_recordset(null::{target}, ${tag}${payload}${tag}$::jsonb)\n"
+            f"select {cols} from jsonb_populate_recordset(null::{target}, ${tag}${payload}${tag}$::jsonb) x{orphan_filter}\n"
             f"on conflict ({conflict}) {on_conflict};"
         )
     out += [*triggers_restore(table), "commit;", ""]
@@ -225,8 +278,14 @@ def load_backup(src: str) -> dict:
 
     # 예전 백업은 일부 테이블이 빠져 있다(2026-12-18 이전엔 gogo · mezamashi · community 운영 테이블 없음).
     absent = [t for t, _ in RESTORE_TABLES if t not in data]
+    required = [t for t in absent if t not in OPTIONAL_TABLES]
+    if required:
+        raise SystemExit(f"필수 테이블이 백업에 없습니다: {', '.join(required)} — 불완전한 백업입니다.")
     if absent:
-        print(f"  ! 이 백업에 없는 테이블(복원하지 않음): {', '.join(absent)}")
+        print(f"  ! 이 백업에 없는 테이블(2026-12-18 이전 백업, 복원하지 않음): {', '.join(absent)}")
+    empty = sorted(t for t in MUST_HAVE_ROWS if not data.get(t))
+    if empty:
+        raise SystemExit(f"비어 있으면 안 되는 테이블이 0행입니다: {', '.join(empty)}")
     return data
 
 
@@ -242,13 +301,25 @@ def main() -> None:
     data = load_backup(src)
     os.makedirs(dst, exist_ok=True)
     row_counts = []
+    kept_ids = {}  # 테이블 → 백업 안에서 부모가 있어 살아남는 행의 id(연쇄 고아 판정용)
     for n, (table, pk) in enumerate(RESTORE_TABLES, start=1):
         if table not in data:
             continue
         rows = data[table]
+        expected = len(rows)
+        parent = PARENTS.get(table)
+        if parent and parent[1] in kept_ids:
+            orphans = sum(1 for r in rows if r.get(parent[0]) not in kept_ids[parent[1]])
+            if orphans:
+                expected -= orphans
+                print(f"  ! {table}: 부모가 백업에 없는 행 {orphans}개 — 복원 시점에도 부모가 없으면 건너뛴다")
+            kept_ids[table] = {r.get("id") for r in rows if r.get(parent[0]) in kept_ids[parent[1]]}
+        else:
+            kept_ids[table] = {r.get("id") for r in rows}
+        # 전체 복원이면 0이어야 한다(고아 행은 기대값에서 뺀다). 기존 DB에 덮어썼다면 정보용이다.
         row_counts.append(
             f"union all\nselect 'rows_diff.{table}', "
-            f"abs((select count(*) from public.{quote_ident(table)}) - {len(rows)})"
+            f"abs((select count(*) from public.{quote_ident(table)}) - {expected})"
         )
         if not rows:
             continue

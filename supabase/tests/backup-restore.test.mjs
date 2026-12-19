@@ -87,6 +87,11 @@ async function seed(db) {
       from generate_series(0, 100) d
      cross join unnest(array['aries','taurus','gemini','cancer','leo','virgo','libra','scorpio',
                              'sagittarius','capricorn','aquarius','pisces']) with ordinality z(sign, rank);
+    insert into gogo_horoscopes (date, zodiac_sign, zodiac_name, rank, advice, lucky_color, lucky_item,
+                                 money_score, love_score, work_score, health_score)
+      values ('2026-12-13', 'leo', 'しし座', 1, '最高', '赤', '傘', 5, 4, 3, 2);
+    insert into mezamashi_horoscopes (date, zodiac_sign, zodiac_name, rank, advice, lucky_point, lucky_color)
+      values ('2026-12-14', 'leo', 'しし座', 1, '最高', '朝', '青');
     insert into notification_log (date, notification_type, scheduled_time, status)
       values ('2026-12-18', 'daily_horoscope', '06:00', 'succeeded'), ('2026-12-18', 'daily_horoscope', '06:30', 'succeeded');
   `);
@@ -198,6 +203,20 @@ async function withBackup(fn) {
     await source.close();
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+// 두 시점의 백업을 섞는다: base의 사본에 later의 일부 테이블 파일을 덮어쓴다(테이블마다 뜬 시점이 다른 상황).
+async function mixBackup(dir, base, later, tables) {
+  const mixed = join(dir, `mixed-${++outCount}`);
+  execFileSync('cp', ['-R', base, mixed]);
+  const manifest = JSON.parse(await readFile(join(mixed, 'manifest.json'), 'utf8'));
+  const laterManifest = JSON.parse(await readFile(join(later, 'manifest.json'), 'utf8'));
+  for (const table of tables) {
+    execFileSync('cp', [join(later, `${table}.jsonl`), mixed]);
+    manifest.counts[table] = laterManifest.counts[table];
+  }
+  await writeFile(join(mixed, 'manifest.json'), JSON.stringify(manifest));
+  return mixed;
 }
 
 async function rewriteJsonl(backupDir, table, edit) {
@@ -326,6 +345,34 @@ test('불완전한 백업 · 재사용한 출력 폴더는 SQL을 만들기 전�
     await writeFile(join(broken, 'user_devices.jsonl'), '');
     rejects(broken, join(dir, 'out-b'), /manifest 2행인데 파일은 0행/);
 
+    // 필수 테이블이 manifest(tables · counts)와 파일에서 통째로 빠졌다 — 예전 백업처럼 보이게 해도 거절한다.
+    const missingTable = join(dir, 'missing-table');
+    execFileSync('cp', ['-R', backupDir, missingTable]);
+    const m = JSON.parse(await readFile(join(missingTable, 'manifest.json'), 'utf8'));
+    m.tables = m.tables.filter((t) => t !== 'horoscopes');
+    delete m.counts.horoscopes;
+    await writeFile(join(missingTable, 'manifest.json'), JSON.stringify(m));
+    await rm(join(missingTable, 'horoscopes.jsonl'));
+    rejects(missingTable, join(dir, 'out-d'), /필수 테이블이 백업에 없습니다: horoscopes/);
+
+    // 예전 백업에 없던 테이블만 빠진 경우는 통과한다.
+    const oldBackup = join(dir, 'old-backup');
+    execFileSync('cp', ['-R', backupDir, oldBackup]);
+    const o = JSON.parse(await readFile(join(oldBackup, 'manifest.json'), 'utf8'));
+    for (const t of ['gogo_horoscopes', 'mezamashi_horoscopes', 'community_bans', 'community_moderation_events']) {
+      o.tables = o.tables.filter((x) => x !== t);
+      delete o.counts[t];
+      await rm(join(oldBackup, `${t}.jsonl`));
+    }
+    await writeFile(join(oldBackup, 'manifest.json'), JSON.stringify(o));
+    convert(oldBackup, join(dir, 'out-e'));
+
+    // 비어 있으면 안 되는 테이블이 0행이다.
+    const emptyCore = join(dir, 'empty-core');
+    execFileSync('cp', ['-R', backupDir, emptyCore]);
+    await rewriteJsonl(emptyCore, 'horoscopes', () => []);
+    rejects(emptyCore, join(dir, 'out-f'), /0행입니다: horoscopes/);
+
     // manifest에 없는 파일이 끼어 있다.
     execFileSync('cp', [join(backupDir, 'user_devices.jsonl'), broken]);
     await writeFile(join(broken, 'old_table.jsonl'), '{}\n');
@@ -335,6 +382,7 @@ test('불완전한 백업 · 재사용한 출력 폴더는 SQL을 만들기 전�
 
 test('0행 테이블은 SQL 파일 없이 건너뛰되 검증에는 남는다', async () => {
   await withBackup(async ({ backupDir }) => {
+    await rewriteJsonl(backupDir, 'gogo_horoscopes', () => []);
     const sqlDir = convert(backupDir);
     const files = await readdir(sqlDir);
     assert.ok(!files.some((f) => f.includes('gogo_horoscopes')), 'gogo는 0행');
@@ -373,4 +421,89 @@ test('역할별 권한: 신고 · 운영 테이블은 anon에게 닫혀 있고, 
   } finally {
     await db.close();
   }
+});
+
+test('백업 도중 차단: 답변을 뜬 뒤 차단되면 차단 목록 기준으로 숨긴다', async () => {
+  await withBackup(async ({ source, dir, backupDir, ids }) => {
+    // a2 작성자를 차단한다(차단 이벤트가 pending으로 있다). 답변 파일은 차단 전 것을 쓴다.
+    const pending = (await source.query(`select id from community_moderation_events where target_id = $1`, [ids.a2])).rows[0].id;
+    await source.query(`select resolve_community_event($1, 'remove_and_ban', '도배')`, [pending]);
+    const later = await dump(source, join(dir, 'later'));
+    const mixed = await mixBackup(dir, backupDir, later, ['community_bans', 'community_moderation_events']);
+    const mixedAnswers = (await readFile(join(mixed, 'question_answers.jsonl'), 'utf8')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    assert.equal(mixedAnswers.find((a) => a.id === ids.a2).hidden_at, null, '전제: 답변 파일에서는 아직 안 숨겨짐');
+
+    const target = await freshDb();
+    try {
+      assertVerified(await apply(target, convert(mixed)));
+      assert.ok((await target.query(`select hidden_at from question_answers where id = $1`, [ids.a2])).rows[0].hidden_at, '차단 작성자 글은 숨김');
+    } finally {
+      await target.close();
+    }
+  });
+});
+
+test('백업 도중 차단: 차단 목록을 뜬 뒤 차단되면 처리 이력으로 차단을 되살리고 숨긴다', async () => {
+  await withBackup(async ({ source, dir, backupDir, ids }) => {
+    const pending = (await source.query(`select id from community_moderation_events where target_id = $1`, [ids.a2])).rows[0].id;
+    await source.query(`select resolve_community_event($1, 'remove_and_ban', '도배')`, [pending]);
+    const later = await dump(source, join(dir, 'later'));
+    // 처리 이력(removed)만 차단 뒤 것이고, 답변 · 차단 목록은 차단 전 것이다.
+    const mixed = await mixBackup(dir, backupDir, later, ['community_moderation_events']);
+
+    const target = await freshDb();
+    try {
+      assertVerified(await apply(target, convert(mixed), undefined), { allowRowsDiff: true });
+      const author = (await target.query(`select device_id::text d from question_answers where id = $1`, [ids.a2])).rows[0].d;
+      assert.equal((await target.query(`select count(*)::int n from community_bans where device_id = $1`, [author])).rows[0].n, 1);
+      assert.ok((await target.query(`select hidden_at from question_answers where id = $1`, [ids.a2])).rows[0].hidden_at);
+      // 이 경우 차단 목록 행 수는 백업보다 하나 많아지는 게 맞다(되살린 차단).
+      const verify = await target.query(await readFile(join(convert(mixed), '99_verify.sql'), 'utf8'));
+      assert.equal(Number(verify.rows.find((r) => r.check === 'rows_diff.community_bans').mismatch), 1);
+    } finally {
+      await target.close();
+    }
+  });
+});
+
+test('부모를 뜬 뒤 생긴 답변 · 좋아요: 부모 없는 자식 행만 건너뛰고 나머지는 복원한다', async () => {
+  await withBackup(async ({ source, dir, backupDir, before }) => {
+    await source.exec('set role anon');
+    const late = (await source.query(`insert into question_answers (question_date, device_id, body) values ('2026-12-18', $1, '늦은 답변') returning id`, [device(50)])).rows[0].id;
+    await source.query(`insert into question_answer_likes (answer_id, device_id) values ($1, $2)`, [late, device(51)]);
+    const reply = (await source.query(`insert into question_answer_replies (answer_id, device_id, body) values ($1, $2, '늦은 답글') returning id`, [late, device(52)])).rows[0].id;
+    await source.query(`insert into question_answer_reply_likes (reply_id, device_id) values ($1, $2)`, [reply, device(53)]);
+    await source.exec('reset role');
+    const later = await dump(source, join(dir, 'later'));
+    // 답변은 이전 백업, 자식 테이블은 이후 백업 — 늦은 답변의 자식(좋아요 · 답글 · 답글 좋아요)이 고아가 된다.
+    const mixed = await mixBackup(dir, backupDir, later, ['question_answer_likes', 'question_answer_replies', 'question_answer_reply_likes']);
+
+    const target = await freshDb();
+    try {
+      assertVerified(await apply(target, convert(mixed)));
+      const after = await snapshot(target);
+      assert.deepEqual(after.question_answer_likes, before.question_answer_likes);
+      assert.deepEqual(after.question_answer_replies, before.question_answer_replies);
+      assert.deepEqual(after.question_answer_reply_likes, before.question_answer_reply_likes);
+    } finally {
+      await target.close();
+    }
+  });
+});
+
+test('REPLICA · ALWAYS 트리거 상태도 복원 후 그대로다', async () => {
+  await withBackup(async ({ backupDir }) => {
+    const target = await freshDb();
+    try {
+      await target.exec(`alter table question_answer_likes enable always trigger trg_answer_like_count;
+                         alter table question_answers enable replica trigger community_answer_guard;`);
+      const states = await triggerStates(target);
+      assert.equal(states.find((t) => t.name === 'question_answer_likes.trg_answer_like_count').enabled, 'A');
+      assert.equal(states.find((t) => t.name === 'question_answers.community_answer_guard').enabled, 'R');
+      await apply(target, convert(backupDir));
+      assert.deepEqual(await triggerStates(target), states);
+    } finally {
+      await target.close();
+    }
+  });
 });
