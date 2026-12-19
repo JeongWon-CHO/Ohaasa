@@ -705,7 +705,7 @@ test('결과표: 테이블별로 쓴 행 · 건너뛴 행과, 신고를 되살�
     const result = await summary(source);
     assert.deepEqual(result.question_answer_reports, { backup: 8, written: 4 }, '없던 4건만 썼다');
     assert.deepEqual(result.question_answers, { backup: 2, written: 0 }, 'missing: 남아 있는 답변은 건너뜀');
-    assert.equal(result['주의: 신고를 되살려 임계값을 넘긴 기존 답변(공개 중)'].written, 1);
+    assert.equal(result['주의: 이번 복원이 건드린 기존 답변 중 신고 임계값 이상인데 공개 중'].written, 1);
     assert.equal((await source.query(`select hidden_at from question_answers where id = $1`, [ids.a2])).rows[0].hidden_at, null, '숨기지는 않는다');
   });
 });
@@ -731,5 +731,28 @@ test('보존 기간(처리 후 90일)이 지난 처리 이력은 되살리지 �
     await apply(source, convert(backupDir, ['community_moderation_events']));
     assert.equal((await source.query(`select count(*)::int n from community_moderation_events where status <> 'pending'`)).rows[0].n, 0);
     assert.deepEqual((await summary(source)).community_moderation_events.written, 0);
+
+    // 빈 DB 전체 복원에서는 보존 기간으로 뺀 행을 기대값에서 빼므로 rows_diff가 0이다.
+    const target = await freshDb();
+    try {
+      assertVerified(await apply(target, convert(backupDir)));
+    } finally {
+      await target.close();
+    }
+  });
+});
+
+test('보존 기간 판정은 정리 작업과 같다: resolved_at이 비어 있는 처리 이력은 넣는다', async () => {
+  await withBackup(async ({ backupDir, before }) => {
+    const resolved = before.community_moderation_events.filter((e) => e.status !== 'pending').length;
+    assert.ok(resolved > 0);
+    await rewriteJsonl(backupDir, 'community_moderation_events', (rows) => rows.map((r) => (r.status !== 'pending' ? { ...r, resolved_at: null } : r)));
+    const target = await freshDb();
+    try {
+      assertVerified(await apply(target, convert(backupDir)));
+      assert.equal((await target.query(`select count(*)::int n from community_moderation_events where status <> 'pending'`)).rows[0].n, resolved);
+    } finally {
+      await target.close();
+    }
   });
 });

@@ -90,9 +90,22 @@ KEEP_EXISTING = {"community_bans", "notification_log", "user_devices"}
 
 # 넣지 않는 행. 처리 이력은 처리 후 90일이 지나면 지운다(notify-community-moderation.mjs의 retentionCutoff와 같다).
 # 백업은 30일 보관이라 그 사이 보존 기간이 지나 지운 기록이 되살아날 수 있다.
+# 정리 작업의 삭제 조건(status <> 'pending' and resolved_at < cutoff)을 그대로 뒤집는다. resolved_at이 비어 있으면
+# 정리 대상이 아니므로 넣는다(coalesce).
+RETENTION_DAYS = 90
 ROW_FILTER = {
-    "community_moderation_events": "(x.status = 'pending' or x.resolved_at >= now() - interval '90 days')",
+    "community_moderation_events": f"coalesce(not (x.status <> 'pending' and x.resolved_at < now() - interval '{RETENTION_DAYS} days'), true)",
 }
+
+
+def expired_event(row: dict, now) -> bool:
+    """ROW_FILTER와 같은 판정(변환 시각 기준). verify.sql의 기대 행 수 계산에만 쓴다."""
+    from datetime import datetime, timedelta
+
+    resolved = row.get("resolved_at")
+    if row.get("status") == "pending" or not resolved:
+        return False
+    return datetime.fromisoformat(resolved.replace("Z", "+00:00")) < now - timedelta(days=RETENTION_DAYS)
 
 # 이번 복원이 넣거나 바꾼 행을 모은다. 파생 상태 보정과 검사는 이 범위에서만 한다.
 #   테이블 → (모을 임시 테이블, 반환할 컬럼, 새로 넣은 행인지 기록할지)
@@ -277,9 +290,9 @@ def insert_sql(table: str, pk: list, rows: list, mode: str) -> list:
 # 결과표의 주의 항목. 실패로 보지는 않는다(운영자가 판단할 일).
 NOTICES = [
     # 남아 있던 글에 신고를 되살려 임계값을 넘겼지만, 공개 여부는 운영자 판단일 수 있어 숨기지 않았다.
-    ("주의: 신고를 되살려 임계값을 넘긴 기존 답변(공개 중)",
+    ("주의: 이번 복원이 건드린 기존 답변 중 신고 임계값 이상인데 공개 중",
      f"select count(*) from public.question_answers where hidden_at is null and report_count >= {ANSWER_THRESHOLD} and id in (select id from _affected_answers where not inserted)"),
-    ("주의: 신고를 되살려 임계값을 넘긴 기존 답글(공개 중)",
+    ("주의: 이번 복원이 건드린 기존 답글 중 신고 임계값 이상인데 공개 중",
      f"select count(*) from public.question_answer_replies where hidden_at is null and report_count >= {REPLY_THRESHOLD} and id in (select id from _affected_replies where not inserted)"),
 ]
 
@@ -293,7 +306,7 @@ def summary_sql() -> list:
 
 
 SUMMARY_SELECT = """\
--- 결과: 테이블별 백업 행 · 쓴 행(넣거나 바꾼 행) · 건너뛴 행. 건너뛴 행은 이미 있는 행(missing · 유지 테이블),
+-- 결과: 테이블별 백업 행 · 쓴 행(넣거나 바꾼 행. overwrite는 값이 같아도 대상 행 전부를 센다) · 건너뛴 행. 건너뛴 행은 이미 있는 행(missing · 유지 테이블),
 -- 다른 UNIQUE와 충돌한 행, 부모가 없는 행, 보존 기간이 지난 처리 이력이다.
 select item, sum(backup_rows) as backup_rows, sum(written) as written,
        sum(backup_rows) - sum(written) as skipped
@@ -438,6 +451,13 @@ def main() -> None:
             kept_ids[table] = {r.get("id") for r in kept}
         else:
             kept_ids[table] = {r.get("id") for r in rows}
+        if table == "community_moderation_events":
+            from datetime import datetime, timezone
+
+            expired = sum(1 for r in rows if expired_event(r, datetime.now(timezone.utc)))
+            if expired:
+                print(f"  ! {table}: 보존 기간({RETENTION_DAYS}일)이 지난 처리 이력 {expired}개는 넣지 않는다")
+            expected -= expired
         row_diffs.append((table, expected))
         if rows:
             body += insert_sql(table, pk, rows, args.mode)
