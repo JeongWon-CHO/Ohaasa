@@ -18,16 +18,20 @@
     - REST로 넣으면 트리거가 돈다. 좋아요 수가 백업값 위에 다시 더해지고, 신고 행마다 moderation 이벤트가 새로 생긴다.
   - 대신 **테이블 소유자(SQL Editor 기본 역할 `postgres` 또는 psql)로 SQL을 실행한다.** 소유자는 GRANT · RLS와 무관하고, 트리거를 트랜잭션 안에서만 끌 수 있다.
   1. 복호화: 아티팩트 zip을 풀고 `age -d -i ~/ohaasa-backup.key -o backup.tar.gz backup.tar.gz.age && tar -xzf backup.tar.gz`. **평문은 레포 밖 임시 폴더에서 풀고, 끝나면 지운다**(생성된 SQL도 평문이다).
-  2. 변환: `python3 -I .github/scripts/backup-to-sql.py backup restore-sql`. manifest 행 수와 파일 행 수가 다르면 여기서 멈춘다.
+  2. 변환: `python3 -I .github/scripts/backup-to-sql.py backup restore-sql`. **출력 폴더는 새 폴더여야 한다**(이전 SQL이 섞이면 지금 0행인 테이블에 옛 데이터가 들어간다). manifest에 있는 파일이 없거나 · 행 수가 다르거나 · manifest에 없는 파일이 있으면 SQL을 만들지 않고 멈춘다.
   3. 적용: `restore-sql/`의 파일을 **번호 순서대로** 실행한다(부모 → 자식, FK 때문).
-     - `NN_<table>.sql`은 테이블마다 한 트랜잭션이다. 사용자 트리거(카운트 · 신고 캡처 · 금칙어)를 끄고 → PK 기준 upsert → 다시 켠다. 실패하면 통째로 롤백되어 트리거가 꺼진 채로 남지 않는다.
-     - 특정 테이블만 되돌릴 땐 그 파일과 `90_recount.sql`만 실행한다.
+     - `NN_<table>.sql`은 테이블마다 한 트랜잭션이다. 트리거별 활성 상태를 기록하고 끈 뒤 → PK 기준 upsert → **트리거마다 원래 상태로** 되돌린다. `enable trigger user`로 일괄 켜지 않는다 — 운영의 비활성 웹훅 `horoscope_notify`가 다시 켜진다. 실패하면 통째로 롤백되어 트리거가 꺼진 채로 남지 않는다(SQL Editor · psql에서 실패하면 `rollback`).
+     - **복원은 행을 지우지 않는다.** 백업 이후 새로 생긴 행은 남는다.
+     - **부분 복원은 FK 묶음 단위로 한다.** 답변을 지우면 cascade로 좋아요 · 신고 · 답글 · 답글 좋아요 · 답글 신고가 같이 사라지므로, 답변 파일만 넣으면 자식 행은 돌아오지 않는다. 묶음:
+       - 답변: `question_answers` · `question_answer_likes` · `question_answer_reports` · `question_answer_replies` · `question_answer_reply_likes` · `question_answer_reply_reports`
+       - 답글만 지워졌다면: `question_answer_replies` · `question_answer_reply_likes` · `question_answer_reply_reports`
+       - 나머지 테이블은 독립이다. 어느 경우든 마지막에 `90_recount.sql` · `99_verify.sql`을 실행한다.
      - 기존 DB에 덮어쓸 때 UNIQUE가 PK와 따로 있는 테이블(`horoscopes (date, zodiac_sign)` · `user_devices.device_id` · 답변 `(question_date, device_id)` · 답글 `(answer_id, device_id)`)은, 백업 이후 같은 키로 **다른 id**의 행이 새로 생겼으면 충돌로 롤백된다. 그 행을 먼저 정리하고 다시 실행한다.
      - 파일이 커서 SQL Editor가 거부하면 psql로 실행한다.
-  4. `90_recount.sql`: 좋아요 · 신고 수를 실제 행 수로 다시 맞춘다. 백업은 테이블마다 뜬 시점이 달라 그대로 두면 어긋날 수 있다. `hidden_at`은 백업 값을 유지한다.
-  5. `99_verify.sql`: 집계 · 꺼진 트리거 항목은 mismatch가 전부 0이어야 한다. `rows_diff`는 전체 복원이면 0, 기존 DB에 덮어썼으면 백업 이후 생긴 행 수만큼 남는다.
+  4. `90_recount.sql`: 좋아요 · 신고 수를 실제 행 수로 다시 맞추고, 신고 수가 임계값에 닿았는데 숨겨지지 않은 글을 숨긴다(해제는 하지 않는다). 백업은 테이블마다 뜬 시점이 달라 그대로 두면 어긋날 수 있다. 임계값은 트리거 함수 본문의 `hide_threshold` 상수를 읽는다 — 함수에서 그 줄 형식을 바꾸면 검증의 `hide_threshold.not_found`가 1이 된다.
+  5. `99_verify.sql`: 모든 mismatch가 0이어야 한다. 단 `rows_diff`는 전체 복원이면 0, 기존 DB에 덮어썼으면 백업 이후 생긴 행 수만큼 남는다.
   - 생성 컬럼은 테이블별로 뺀다(`backup-to-sql.py`의 `GENERATED_COLUMNS`). **`community_moderation_events.author_hash`는 같은 이름의 일반 컬럼이라 빼면 NOT NULL로 실패한다** — 이름만 보고 일괄 삭제하지 않는다.
-  - 테스트: `supabase/tests/backup-restore.test.mjs`(빈 DB 전체 복원 · where 절 사고 뒤 덮어쓰기 · 집계 재계산 · 역할별 권한). PGlite가 없으면 임시 폴더에 설치하고 `PGLITE_MODULE` · `PGLITE_PGCRYPTO`로 경로를 넘긴다(파일 상단 주석).
+  - 테스트: `supabase/tests/backup-restore.test.mjs` — 실제 `backup-tables.py`로 뜨고(PGlite를 읽는 가짜 PostgREST, 1212행으로 페이지 · 청크 분할 포함) 변환 · 적용까지 왕복한다. 빈 DB 전체 복원 · where 절 사고 뒤 덮어쓰기 · cascade 부분 복원 · 시점 불일치 집계 · 숨김 · 불완전 백업 거절 · 0행 테이블 · 실패 롤백 · 비활성 트리거 유지 · 역할별 권한. PGlite가 없으면 임시 폴더에 설치하고 `PGLITE_MODULE` · `PGLITE_PGCRYPTO`로 경로를 넘긴다(파일 상단 주석).
 - 신고 처리 SQL을 손으로 실행하는 구조라 `where` 절 사고가 이 백업이 막는 주된 시나리오다.
 
 ## 새 테이블을 만들면

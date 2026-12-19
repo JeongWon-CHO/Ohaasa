@@ -11,10 +11,13 @@ PostgREST(service_role)로 되돌리지 않는 이유:
 
   python3 -I .github/scripts/backup-to-sql.py <backup 디렉터리> <출력 디렉터리>
 
-출력:
-  NN_<table>.sql  테이블별 한 트랜잭션. 사용자 트리거를 끄고 → PK 기준 upsert → 다시 켠다.
-  90_recount.sql  좋아요 · 신고 수를 실제 행 수로 다시 맞춘다(백업은 테이블마다 시점이 조금 다르다).
-  99_verify.sql   행 수 · 집계 정합성을 확인한다(모든 mismatch가 0이어야 한다).
+출력(출력 디렉터리는 새 폴더여야 한다):
+  NN_<table>.sql  테이블별 한 트랜잭션. 트리거 상태를 기록하고 끈 뒤 → PK 기준 upsert → 트리거마다
+                  원래 상태로 되돌린다(꺼져 있던 웹훅은 꺼진 채로). 행을 지우지는 않는다.
+  90_recount.sql  좋아요 · 신고 수를 실제 행 수로 맞추고, 임계값을 넘었는데 안 숨겨진 글을 숨긴다.
+  99_verify.sql   집계 · 숨김 · 행 수 정합성을 확인한다.
+
+manifest와 파일이 어긋나면(파일 누락 · 행 수 불일치 · manifest에 없는 파일) SQL을 만들지 않는다.
 
 절차와 주의는 .agents/notes/backup.md.
 """
@@ -52,12 +55,14 @@ GENERATED_COLUMNS = {
 # SQL Editor가 한 문장에 받는 크기를 넘지 않게 나눈다.
 CHUNK = 500
 
-RECOUNT_SQL = """\
--- 좋아요 · 신고 수를 실제 행 수로 맞춘다. hidden_at(숨김 상태)은 백업 값을 그대로 둔다.
-begin;
-alter table public.question_answers disable trigger user;
-alter table public.question_answer_replies disable trigger user;
+# 자동 숨김 임계값은 트리거 함수 본문의 상수를 그대로 읽는다(값을 여기 복제하지 않는다).
+THRESHOLD = """(select substring(prosrc from 'hide_threshold constant int := (\\d+)')::int
+     from pg_proc where oid = 'public.{fn}()'::regprocedure)"""
+ANSWER_THRESHOLD = THRESHOLD.format(fn="sync_answer_report_count")
+REPLY_THRESHOLD = THRESHOLD.format(fn="sync_reply_report_count")
 
+RECOUNT_BODY = f"""\
+-- 좋아요 · 신고 수를 실제 행 수로 맞춘다. 백업은 테이블마다 뜬 시점이 달라 그대로 두면 어긋날 수 있다.
 update public.question_answers a
    set like_count = (select count(*) from public.question_answer_likes l where l.answer_id = a.id),
        report_count = (select count(*) from public.question_answer_reports r where r.answer_id = a.id);
@@ -66,14 +71,17 @@ update public.question_answer_replies p
    set like_count = (select count(*) from public.question_answer_reply_likes l where l.reply_id = p.id),
        report_count = (select count(*) from public.question_answer_reply_reports r where r.reply_id = p.id);
 
-alter table public.question_answers enable trigger user;
-alter table public.question_answer_replies enable trigger user;
-commit;
+-- 신고 수가 임계값에 닿았는데 숨겨지지 않은 글은 트리거와 같은 규칙으로 숨긴다.
+-- 숨김 해제는 하지 않는다(트리거도 자동 복구하지 않는다).
+update public.question_answers set hidden_at = now()
+ where hidden_at is null and report_count >= {ANSWER_THRESHOLD};
+update public.question_answer_replies set hidden_at = now()
+ where hidden_at is null and report_count >= {REPLY_THRESHOLD};
 """
 
-VERIFY_SQL = """\
--- 집계 · 트리거 항목은 mismatch가 0이어야 한다.
--- rows_diff는 현재 행 수와 백업 행 수의 차이다. 전체 복원이면 0, 기존 DB에 덮어썼다면 백업 이후 생긴 행 수만큼 남는다.
+VERIFY_SQL = f"""\
+-- 모든 행의 mismatch가 0이어야 한다. 단, rows_diff는 현재 행 수와 백업 행 수의 차이라
+-- 전체 복원이면 0, 기존 DB에 덮어썼다면 백업 이후 생긴 행 수만큼 남는다(복원은 행을 지우지 않는다).
 select 'answers.like_count' as check, count(*) as mismatch
   from public.question_answers a
  where like_count <> (select count(*) from public.question_answer_likes l where l.answer_id = a.id)
@@ -90,11 +98,52 @@ select 'replies.report_count', count(*)
   from public.question_answer_replies p
  where report_count <> (select count(*) from public.question_answer_reply_reports r where r.reply_id = p.id)
 union all
-select 'triggers_disabled', count(*)
-  from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_namespace n on n.oid = c.relnamespace
- where n.nspname = 'public' and not t.tgisinternal and t.tgenabled = 'D'
-{row_counts};
+select 'hide_threshold.not_found', (case when {ANSWER_THRESHOLD} is null then 1 else 0 end)
+                                 + (case when {REPLY_THRESHOLD} is null then 1 else 0 end)
+union all
+select 'answers.should_be_hidden', count(*)
+  from public.question_answers where hidden_at is null and report_count >= {ANSWER_THRESHOLD}
+union all
+select 'replies.should_be_hidden', count(*)
+  from public.question_answer_replies where hidden_at is null and report_count >= {REPLY_THRESHOLD}
+{{row_counts}};
 """
+
+
+def triggers_off(table: str) -> list:
+    """사용자 트리거의 현재 상태를 기록하고 전부 끈다. 꺼져 있던 트리거(예: 비활성 웹훅)도 기록된다."""
+    state = f"_restore_triggers_{table}"
+    return [
+        f"create temp table {state} on commit drop as\n"
+        f"  select tgname::text as name, tgenabled as enabled from pg_trigger\n"
+        f"   where tgrelid = 'public.{table}'::regclass and not tgisinternal;",
+        f"alter table public.{quote_ident(table)} disable trigger user;",
+    ]
+
+
+def triggers_restore(table: str) -> list:
+    """triggers_off가 기록한 상태로 트리거마다 되돌린다. `enable trigger user`로 일괄 켜지 않는다."""
+    state = f"_restore_triggers_{table}"
+    return [
+        "do $trg$\ndeclare t record;\nbegin\n"
+        f"  for t in select * from {state} loop\n"
+        f"    execute format('alter table public.%I %s trigger %I', '{table}',\n"
+        "      case t.enabled when 'D' then 'disable' when 'R' then 'enable replica'\n"
+        "                     when 'A' then 'enable always' else 'enable' end, t.name);\n"
+        "  end loop;\nend\n$trg$;",
+    ]
+
+
+def recount_sql() -> str:
+    tables = ["question_answers", "question_answer_replies"]
+    lines = ["begin;"]
+    for t in tables:
+        lines += triggers_off(t)
+    lines.append(RECOUNT_BODY)
+    for t in tables:
+        lines += triggers_restore(t)
+    lines += ["commit;", ""]
+    return "\n".join(lines)
 
 
 def quote_ident(name: str) -> str:
@@ -126,9 +175,9 @@ def table_sql(table: str, pk: list, rows: list) -> str:
     out = [
         f"-- {table}: {len(rows)} rows",
         "begin;",
-        # 트리거(카운트 가산 · 신고 캡처 · 금칙어 검사)를 이 트랜잭션 동안만 끈다.
-        # 실패하면 롤백되어 꺼진 채로 남지 않는다.
-        f"alter table {target} disable trigger user;",
+        # 트리거(카운트 가산 · 신고 캡처 · 금칙어 검사)를 이 트랜잭션 동안만 끄고, 끝나면 트리거마다
+        # 원래 상태로 되돌린다. 실패하면 롤백되어 꺼진 채로 남지 않는다.
+        *triggers_off(table),
     ]
     for i in range(0, len(rows), CHUNK):
         payload = json.dumps(
@@ -143,8 +192,42 @@ def table_sql(table: str, pk: list, rows: list) -> str:
             f"select {cols} from jsonb_populate_recordset(null::{target}, ${tag}${payload}${tag}$::jsonb)\n"
             f"on conflict ({conflict}) {on_conflict};"
         )
-    out += [f"alter table {target} enable trigger user;", "commit;", ""]
+    out += [*triggers_restore(table), "commit;", ""]
     return "\n".join(out)
+
+
+def load_backup(src: str) -> dict:
+    """manifest와 실제 파일이 정확히 맞는지 확인하고 테이블별 행을 돌려준다. 하나라도 어긋나면 멈춘다."""
+    with open(os.path.join(src, "manifest.json"), encoding="utf-8") as f:
+        manifest = json.load(f)
+    tables, counts = manifest.get("tables"), manifest.get("counts")
+    if not isinstance(tables, list) or not isinstance(counts, dict) or set(tables) != set(counts):
+        raise SystemExit("manifest.json의 tables · counts가 맞지 않습니다.")
+
+    known = {t for t, _ in RESTORE_TABLES}
+    unknown = sorted(set(tables) - known)
+    if unknown:
+        raise SystemExit(f"RESTORE_TABLES에 없는 테이블이 백업에 있습니다: {', '.join(unknown)}")
+    files = {f[: -len(".jsonl")] for f in os.listdir(src) if f.endswith(".jsonl")}
+    stray = sorted(files - set(tables))
+    if stray:
+        raise SystemExit(f"manifest에 없는 파일이 있습니다: {', '.join(stray)}")
+
+    data = {}
+    for table in tables:
+        path = os.path.join(src, f"{table}.jsonl")
+        if not os.path.exists(path):
+            raise SystemExit(f"{table}: manifest에는 있는데 파일이 없습니다 — 불완전한 백업입니다.")
+        rows = read_rows(path)
+        if len(rows) != counts[table]:
+            raise SystemExit(f"{table}: manifest {counts[table]}행인데 파일은 {len(rows)}행입니다.")
+        data[table] = rows
+
+    # 예전 백업은 일부 테이블이 빠져 있다(2026-12-18 이전엔 gogo · mezamashi · community 운영 테이블 없음).
+    absent = [t for t, _ in RESTORE_TABLES if t not in data]
+    if absent:
+        print(f"  ! 이 백업에 없는 테이블(복원하지 않음): {', '.join(absent)}")
+    return data
 
 
 def main() -> None:
@@ -152,23 +235,17 @@ def main() -> None:
         raise SystemExit("usage: backup-to-sql.py <backup 디렉터리> <출력 디렉터리>")
     src, dst = sys.argv[1], sys.argv[2]
 
-    with open(os.path.join(src, "manifest.json"), encoding="utf-8") as f:
-        manifest = json.load(f)
-    known = {t for t, _ in RESTORE_TABLES}
-    unknown = [t for t in manifest["tables"] if t not in known]
-    if unknown:
-        raise SystemExit(f"RESTORE_TABLES에 없는 테이블이 백업에 있습니다: {', '.join(unknown)}")
+    # 이전 실행의 SQL이 섞이면 지금 백업에 0행인 테이블에 옛 데이터가 들어간다. 빈 폴더만 받는다.
+    if os.path.exists(dst) and (not os.path.isdir(dst) or os.listdir(dst)):
+        raise SystemExit(f"출력 디렉터리가 비어 있지 않습니다: {dst} (새 폴더를 지정한다)")
 
+    data = load_backup(src)
     os.makedirs(dst, exist_ok=True)
     row_counts = []
     for n, (table, pk) in enumerate(RESTORE_TABLES, start=1):
-        path = os.path.join(src, f"{table}.jsonl")
-        if not os.path.exists(path):
+        if table not in data:
             continue
-        rows = read_rows(path)
-        expected = manifest["counts"].get(table)
-        if expected is not None and expected != len(rows):
-            raise SystemExit(f"{table}: manifest {expected}행인데 파일은 {len(rows)}행입니다.")
+        rows = data[table]
         row_counts.append(
             f"union all\nselect 'rows_diff.{table}', "
             f"abs((select count(*) from public.{quote_ident(table)}) - {len(rows)})"
@@ -181,7 +258,7 @@ def main() -> None:
         print(f"  {name:<40} {len(rows):>6} rows")
 
     with open(os.path.join(dst, "90_recount.sql"), "w", encoding="utf-8") as f:
-        f.write(RECOUNT_SQL)
+        f.write(recount_sql())
     with open(os.path.join(dst, "99_verify.sql"), "w", encoding="utf-8") as f:
         f.write(VERIFY_SQL.format(row_counts="\n".join(row_counts)))
     print(f"→ {dst}")
