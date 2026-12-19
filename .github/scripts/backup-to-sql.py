@@ -380,6 +380,21 @@ def load_backup(src: str) -> dict:
     return data
 
 
+def dedupe(table: str, pk: list, rows: list) -> list:
+    """같은 PK가 두 번 담긴 행을 하나로 줄인다(나중 것을 남긴다).
+
+    backup-tables.py는 offset으로 페이지를 나눠 읽으므로, 덤프 도중 앞쪽에 행이 들어오면 페이지 경계의 행이
+    다음 페이지에 한 번 더 담길 수 있다. 그대로 두면 같은 INSERT 문에 같은 PK가 두 번 들어가 오류가 나거나
+    (overwrite: ON CONFLICT가 같은 행을 두 번 갱신) 결과표 · 기대 행 수가 어긋난다.
+    """
+    seen = {}
+    for row in rows:
+        seen[tuple(json.dumps(row.get(c), sort_keys=True) for c in pk)] = row
+    if len(seen) != len(rows):
+        print(f"  ! {table}: 같은 PK가 중복된 행 {len(rows) - len(seen)}개 — 하나로 합친다(덤프 도중 페이지 경계 중복)")
+    return list(seen.values())
+
+
 def descendants(table: str) -> set:
     out = set()
     for child, (_, parent, _) in PARENTS.items():
@@ -440,7 +455,7 @@ def main() -> None:
     row_diffs = []
     kept_ids = {}  # 백업 안에서 부모가 있는 행의 id(연쇄 고아 판정 · 기대 행 수 계산용)
     for table, pk in selected:
-        rows = data[table]
+        rows = dedupe(table, pk, data[table])
         parent = PARENTS.get(table)
         expected = len(rows)
         if parent and parent[1] in kept_ids:

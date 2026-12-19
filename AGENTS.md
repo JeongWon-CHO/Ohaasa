@@ -84,7 +84,7 @@ GitHub Actions — 크롤링은 수동 비상용(crawl-and-notify.yml)만 남았
 - 한 번에 하나의 단계만 구현한다. 요청 범위 밖의 리팩터링이나 파일 정리는 하지 않는다.
 - 기존 사용자 변경사항을 되돌리거나 덮어쓰지 않는다.
 - 스키마·API 구조 변경은 테스트로 먼저 감지한다. 관련 테스트와 호출부를 함께 점검한다.
-  - backend: `npm test` · 커뮤니티 자동화: `npm run community:test` (둘 다 `backend/`)
+  - backend: `npm test` · 커뮤니티 자동화: `npm run community:test` · 마이그레이션 · 백업 복원(PGlite): `npm run supabase:test` (모두 `backend/`)
 - 변경 후 영향 범위에 맞는 타입 검사 · 테스트 · 빌드를 실행한다.
 - **외부 상태를 바꾸는 작업은 명시적으로 요청받았을 때만 한다** — EAS 빌드·제출, Play Console, `sam deploy`, `supabase functions deploy`, 운영 DB SQL.
 - 코드가 이 문서와 다르면 코드가 맞다. 발견하면 문서를 고친다. 동작·구조를 바꾸는 작업은 같은 PR에서 관련 노트도 갱신한다.

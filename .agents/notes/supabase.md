@@ -11,13 +11,13 @@
 | `community_bans` · `community_moderation_events` · 금칙어 · 신고 캡처 트리거 | `20261001000000_community_safety.sql` |
 | `gogo_horoscopes` · `mezamashi_horoscopes` · `resolved_horoscopes` 뷰 | `20261026…` · `20261027…` |
 
-- **기준선은 운영 DB에 실행하지 않는다**(이미 있다). `supabase migration repair --status applied 20260101000000`은 운영 객체가 온전할 때 CLI 이력만 맞추는 용도다.
+- **기준선은 운영 DB에 실행하지 않는다**(이미 있다). 운영은 CLI 이력(`db push`)으로 마이그레이션을 적용하므로, 다음 `db push` 전에 **반드시** `supabase migration repair 20260101000000 --status applied` → `migration list`로 확인한다(`infra/aws/DEPLOYMENT.md`). 기준선이 원격의 마지막 마이그레이션보다 앞 번호라 보정하지 않으면 `db push`가 멈추고, `--include-all`로 밀면 운영에서 기준선이 실행된다. repair는 운영 객체가 온전할 때 이력만 맞추는 용도다.
 - 장애 상황은 둘로 나눈다.
   - **행이 지워지거나 망가졌다**(테이블은 남음): 스키마는 그대로 두고 데이터만 되돌린다(→ backup.md 복원).
   - **테이블 · 프로젝트가 사라졌다**: 빈 프로젝트에 `supabase/migrations/`를 처음부터 순서대로 적용해 스키마를 다시 만든 뒤 데이터를 복원한다. 일부 테이블만 사라졌다면 기존 DB에 마이그레이션을 덧대지 말고 빈 DB에서 재구축하는 쪽이 안전하다. Edge Function · secret · 웹훅 · Max Rows 같은 프로젝트 설정은 마이그레이션에 없으니 따로 맞춘다.
 - 기준선이 운영과 **의도적으로 다른 곳**: `TRUNCATE · REFERENCES · TRIGGER · MAINTAIN` 권한(대시보드 기본값, PostgREST로는 못 씀)과 `horoscopes`의 웹훅 트리거 `horoscope_notify`(운영에서도 DISABLED, → notifications.md)는 넣지 않았다.
 - 운영과 어긋났는지 다시 볼 땐 `supabase/scripts/inspect-schema.sql`(읽기 전용 카탈로그 조회 — 구조 · RLS · 정책 · ACL(PUBLIC 포함) · 트리거 활성화 · 소유자 · 함수 본문)을 **올바른 프로젝트**의 SQL Editor에서 돌려 CSV로 받고, 같은 쿼리를 마이그레이션을 적용한 PGlite에 돌려 비교한다. 결과의 함수 본문·트리거 인자에 키가 박혀 있을 수 있으니 CSV는 레포 밖에 둔다.
-- `supabase/tests/*.test.mjs`는 빈 PGlite에 **전체 마이그레이션**을 적용한 스키마로 돈다(Supabase 역할 · `extensions` 스키마만 흉내 낸다). 특정 마이그레이션 자체를 검증할 땐 그 직전까지만 적용한다(`setup(before)`). 실행법은 각 파일 상단.
+- `supabase/tests/*.test.mjs`는 빈 PGlite에 **전체 마이그레이션**을 적용한 스키마로 돈다(Supabase 역할 · `extensions` 스키마만 흉내 낸다). 특정 마이그레이션 자체를 검증할 땐 그 직전까지만 적용한다(`setup(before)`). 실행: `backend/`에서 `npm run supabase:test`(backend에 설치된 PGlite를 쓴다).
 - 운세 `horoscopes`의 PK는 `id`(uuid)이고 `(date, zodiac_sign)`은 UNIQUE 제약이다. upsert의 `onConflict`는 이 UNIQUE를 쓴다.
 
 ## GRANT 함정

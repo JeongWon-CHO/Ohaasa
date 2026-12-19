@@ -1,4 +1,5 @@
 // 전체 마이그레이션으로 만든 스키마에서 백업 → 복원 왕복을 검증한다. 운영 DB에는 접속하지 않는다.
+// 보통은 backend/에서 `npm run supabase:test`로 돌린다. 직접 돌릴 때:
 //
 //   PGLITE_MODULE=<pglite>/dist/index.js PGLITE_PGCRYPTO=<pglite>/dist/contrib/pgcrypto.js \
 //     node --test supabase/tests/backup-restore.test.mjs
@@ -125,8 +126,10 @@ async function snapshot(db) {
 
 // PGlite를 읽는 최소한의 PostgREST 흉내.
 // onFirstRead[table]: 그 테이블을 처음 읽기 직전에 한 번 실행한다(백업 도중의 운영 작업 재현).
+// onFirstRead['table#n']: 그 테이블의 n번째 페이지를 읽기 직전에 실행한다(1부터).
 async function fakePostgrest(db, onFirstRead = {}) {
   const pending = { ...onFirstRead };
+  const reads = {};
   const tables = new Set(TABLES.map(([t]) => t));
   const ident = /^[a-z_]+$/;
   const server = createServer(async (req, res) => {
@@ -141,10 +144,13 @@ async function fakePostgrest(db, onFirstRead = {}) {
         body = { definitions };
       } else {
         if (!tables.has(path)) throw new Error(`unknown table ${path}`);
-        if (pending[path]) {
-          const hook = pending[path];
-          delete pending[path];
-          await hook();
+        reads[path] = (reads[path] ?? 0) + 1;
+        for (const key of [path, `${path}#${reads[path]}`]) {
+          if (pending[key]) {
+            const hook = pending[key];
+            delete pending[key];
+            await hook();
+          }
         }
         const order = (url.searchParams.get('order') ?? '').split(',');
         if (!order.every((c) => ident.test(c))) throw new Error('bad order');
@@ -755,4 +761,32 @@ test('보존 기간 판정은 정리 작업과 같다: resolved_at이 비어 있
       await target.close();
     }
   });
+});
+
+test('덤프 도중 앞쪽에 행이 들어와 페이지 경계 행이 두 번 담겨도 하나로 합쳐 복원한다', async () => {
+  for (const mode of ['missing', 'overwrite']) {
+    const source = await freshDb();
+    const dir = await mkdtemp(join(tmpdir(), 'ohaasa-restore-'));
+    try {
+      await seed(source);
+      // 첫 페이지(0~499)를 읽은 뒤, id 정렬상 맨 앞에 오는 행을 넣는다 → 두 번째 페이지가 한 칸 밀려 499번째 행이 또 담긴다.
+      const backupDir = await dump(source, dir, {
+        'horoscopes#2': () => source.exec(`insert into horoscopes (id, date, zodiac_name, zodiac_sign, rank, advice)
+                                           values ('00000000-0000-4000-8000-000000000000', '2025-12-31', 'しし座', 'leo', 1, '前日')`),
+      });
+      const ids = (await readFile(join(backupDir, 'horoscopes.jsonl'), 'utf8')).split('\n').filter(Boolean).map((l) => JSON.parse(l).id);
+      assert.equal(ids.length - new Set(ids).size, 1, '전제: 경계 행 하나가 중복으로 담겼다');
+
+      const target = await freshDb();
+      try {
+        assertVerified(await apply(target, convert(backupDir, undefined, mode)));
+        assert.deepEqual(await summary(target).then((r) => r.horoscopes), { backup: 1212, written: 1212 });
+      } finally {
+        await target.close();
+      }
+    } finally {
+      await source.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
 });

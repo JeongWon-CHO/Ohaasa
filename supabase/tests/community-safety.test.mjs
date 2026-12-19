@@ -3,7 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-// Install @electric-sql/pglite in a temporary directory; no production DB is contacted.
+// No production DB is contacted. Usually run via `npm run supabase:test` in backend/. Directly:
 // PGLITE_MODULE=<pglite>/dist/index.js PGLITE_PGCRYPTO=<pglite>/dist/contrib/pgcrypto.js node --test supabase/tests/community-safety.test.mjs
 const { PGlite } = await import(process.env.PGLITE_MODULE ?? '@electric-sql/pglite');
 const { pgcrypto } = await import(process.env.PGLITE_PGCRYPTO ?? '@electric-sql/pglite/contrib/pgcrypto');
