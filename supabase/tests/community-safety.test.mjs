@@ -1,36 +1,36 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 // Install @electric-sql/pglite in a temporary directory; no production DB is contacted.
+// PGLITE_MODULE=<pglite>/dist/index.js PGLITE_PGCRYPTO=<pglite>/dist/contrib/pgcrypto.js node --test supabase/tests/community-safety.test.mjs
 const { PGlite } = await import(process.env.PGLITE_MODULE ?? '@electric-sql/pglite');
-const migration = await readFile(new URL('../migrations/20261001000000_community_safety.sql', import.meta.url), 'utf8');
-const automationMigration = await readFile(new URL('../migrations/20261002000000_community_automation_insert.sql', import.meta.url), 'utf8');
+const { pgcrypto } = await import(process.env.PGLITE_PGCRYPTO ?? '@electric-sql/pglite/contrib/pgcrypto');
+const migrationsDir = fileURLToPath(new URL('../migrations/', import.meta.url));
+const migrations = await Promise.all(
+  (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort()
+    .map(async (name) => ({ name, sql: await readFile(join(migrationsDir, name), 'utf8') })),
+);
+const SAFETY = '20261001000000_community_safety.sql';
+const AUTOMATION = '20261002000000_community_automation_insert.sql';
+const sqlOf = (name) => migrations.find((m) => m.name === name).sql;
+// Supabase가 미리 만들어 두는 역할 · 스키마만 흉내 내고, 테이블은 실제 마이그레이션 전체로 만든다.
 const schema = `
 create role anon; create role authenticated; create role service_role bypassrls;
 grant usage on schema public to anon, authenticated, service_role;
-create table question_answers (
- id uuid primary key default gen_random_uuid(), question_date date not null, device_id uuid not null,
- zodiac_sign text, body text not null, hidden_at timestamptz, report_count integer default 0,
- author_hash text generated always as (md5(device_id::text || 'ohaasa-author-hash-v1')) stored,
- unique(question_date, device_id)
-);
-create table question_answer_replies (
- id uuid primary key default gen_random_uuid(), answer_id uuid references question_answers on delete cascade,
- device_id uuid not null, zodiac_sign text, body text not null, hidden_at timestamptz,
- author_hash text generated always as (md5(device_id::text || 'ohaasa-author-hash-v1')) stored,
- unique(answer_id, device_id)
-);
-create table question_answer_reports (answer_id uuid references question_answers on delete cascade, device_id uuid, reason text, created_at timestamptz default now(), primary key(answer_id, device_id));
-create table question_answer_reply_reports (reply_id uuid references question_answer_replies on delete cascade, device_id uuid, reason text, created_at timestamptz default now(), primary key(reply_id, device_id));
-grant select, insert, update, delete on question_answers, question_answer_replies to anon;
-grant select on question_answers, question_answer_replies to service_role;
-grant insert on question_answer_reports, question_answer_reply_reports to anon;
+create schema extensions;
 `;
 const author = '00000000-0000-4000-8000-000000000001';
 const reporter = '00000000-0000-4000-8000-000000000002';
-async function setup() {
-  const db = new PGlite();
-  try { await db.exec(schema); await db.exec(migration); await db.exec(automationMigration); return db; }
+// before를 주면 그 마이그레이션 직전까지만 적용한다(마이그레이션 자체를 검증할 때).
+async function setup(before) {
+  const db = new PGlite({ extensions: { pgcrypto } });
+  try {
+    await db.exec(schema);
+    for (const { name, sql } of migrations) { if (before && name >= before) break; await db.exec(sql); }
+    return db;
+  }
   catch (error) { await db.close(); throw error; }
 }
 async function answer(db, body = '안녕하세요') {
@@ -124,12 +124,11 @@ test('server and app filter dictionaries agree on normalized variants and clean 
 
 
 test('migration preserves existing reports and their original reception time', async () => {
-  const db = new PGlite();
+  const db = await setup(SAFETY);
   try {
-    await db.exec(schema);
     const id = await answer(db);
     await db.query("insert into question_answer_reports(answer_id,device_id,reason,created_at) values($1,$2,'other','2026-09-30T00:00:00Z')", [id, reporter]);
-    await db.exec(migration);
+    await db.exec(sqlOf(SAFETY));
     const event = (await db.query('select status,body_snapshot,created_at from community_moderation_events')).rows[0];
     assert.equal(event.status, 'pending');
     assert.equal(event.body_snapshot, '안녕하세요');
@@ -139,14 +138,12 @@ test('migration preserves existing reports and their original reception time', a
 
 
 test('automation migration fixes service_role inserts while preserving duplicate rows and write restrictions', async () => {
-  const db = new PGlite();
+  const db = await setup(AUTOMATION);
   try {
-    await db.exec(schema);
-    await db.exec(migration);
     await db.exec('set role service_role');
     await assert.rejects(answer(db), /permission denied/);
     await db.exec('reset role');
-    await db.exec(automationMigration);
+    await db.exec(sqlOf(AUTOMATION));
     await db.exec('set role service_role');
     const id = await answer(db);
     await db.query("insert into question_answers(question_date,device_id,body) values('2026-10-01',$1,'duplicate') on conflict(question_date,device_id) do nothing", [author]);

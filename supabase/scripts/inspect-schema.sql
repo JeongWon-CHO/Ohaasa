@@ -41,13 +41,19 @@ select 5, p.tablename::text, 0,
          coalesce(' using (' || p.qual || ')', ''), coalesce(' with check (' || p.with_check || ')', ''))
 from pg_policies p where p.schemaname = 'public'
 union all
-select 6, g.table_name::text, 0,
-       format('grant %s: %s', g.grantee, string_agg(g.privilege_type::text, ', ' order by g.privilege_type::text))
-from information_schema.role_table_grants g
-where g.table_schema = 'public' and g.grantee::text in ('anon', 'authenticated', 'service_role', 'PUBLIC')
-group by g.table_name, g.grantee
+-- 권한은 information_schema 대신 ACL을 직접 푼다. PUBLIC(grantee 0)과 모든 역할이 빠짐없이 나온다.
+select 6, c.relname::text, 0,
+       format('grant %s: %s', case when x.grantee = 0 then 'PUBLIC' else pg_get_userbyid(x.grantee)::text end,
+              string_agg(x.privilege_type, ', ' order by x.privilege_type))
+from pg_class c join pg_namespace n on n.oid = c.relnamespace
+cross join lateral aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) x
+where n.nspname = 'public' and c.relkind in ('r', 'p', 'v', 'm')
+  and x.grantee <> c.relowner
+group by c.relname, x.grantee
 union all
-select 7, c.relname::text, 0, pg_get_triggerdef(tg.oid)
+select 7, c.relname::text, 0,
+       pg_get_triggerdef(tg.oid) || case tg.tgenabled when 'O' then '' when 'D' then '  -- DISABLED'
+                                    when 'R' then '  -- ENABLE REPLICA' when 'A' then '  -- ENABLE ALWAYS' end
 from pg_trigger tg join pg_class c on c.oid = tg.tgrelid join pg_namespace n on n.oid = c.relnamespace
 where n.nspname = 'public' and not tg.tgisinternal
 union all
@@ -66,4 +72,11 @@ union all
 select 11, c.relname::text, 0, format('sequence acl %s', coalesce(c.relacl::text, '(default)'))
 from pg_class c join pg_namespace n on n.oid = c.relnamespace
 where n.nspname = 'public' and c.relkind = 'S'
+union all
+select 12, c.relname::text, 0, format('owner %s (%s)', pg_get_userbyid(c.relowner), c.relkind)
+from pg_class c join pg_namespace n on n.oid = c.relnamespace
+where n.nspname = 'public' and c.relkind in ('r', 'p', 'v', 'm', 'S')
+union all
+select 12, f.proname, 0, format('owner %s(%s): %s', f.proname, pg_get_function_identity_arguments(f.oid), pg_get_userbyid(p.proowner))
+from f join pg_proc p on p.oid = f.oid
 order by 1, 2, 3, 4;
