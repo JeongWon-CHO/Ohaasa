@@ -13,10 +13,10 @@
 --   - 20261002: service_role의 question_answers · question_answer_replies INSERT
 --
 -- 의도적으로 운영과 다르게 둔 것:
---   - anon · authenticated의 TRUNCATE · REFERENCES · TRIGGER 권한은 재현하지 않는다.
+--   - TRUNCATE · REFERENCES · TRIGGER · MAINTAIN 권한은 재현하지 않는다.
 --     대시보드 기본값으로 딸려온 것이고 PostgREST로는 쓸 수 없다. DML 권한만 재현한다.
---   - horoscopes의 Database Webhook 트리거 `horoscope_notify`는 넣지 않는다. 인자에
---     service_role 키가 그대로 박혀 있고, 현재 Edge Function은 빈 본문을 400으로 거절한다
+--   - horoscopes의 Database Webhook 트리거 `horoscope_notify`는 넣지 않는다. 운영에서도 비활성(DISABLED)이고,
+--     인자에 service_role 키가 그대로 박혀 있으며, 현재 Edge Function은 빈 본문을 400으로 거절한다
 --     (알림은 AWS dispatcher가 보낸다 → .agents/notes/notifications.md).
 
 create extension if not exists pgcrypto with schema extensions;

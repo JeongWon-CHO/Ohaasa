@@ -2,7 +2,7 @@
 
 ## 스키마의 원본이 어디 있나 (중요)
 
-`supabase/migrations/`를 순서대로 적용하면 운영 `public` 스키마가 재현된다(2026-12-19 운영 카탈로그와 대조 검증).
+`supabase/migrations/`를 순서대로 적용하면 운영 `public` 스키마가 재현된다. 2026-12-19 운영 카탈로그(`inspect-schema.sql`)와 대조했다 — 컬럼 · 제약 · 인덱스 · RLS · 정책 · 트리거와 활성화 상태 · 함수 본문 · 함수 ACL · 소유자(전부 `postgres`)가 일치하고, PUBLIC에 준 테이블 권한은 운영에도 없다.
 
 | 테이블 | DDL 위치 |
 | --- | --- |
@@ -15,7 +15,7 @@
 - 장애 상황은 둘로 나눈다.
   - **행이 지워지거나 망가졌다**(테이블은 남음): 스키마는 그대로 두고 데이터만 되돌린다(→ backup.md 복원).
   - **테이블 · 프로젝트가 사라졌다**: 빈 프로젝트에 `supabase/migrations/`를 처음부터 순서대로 적용해 스키마를 다시 만든 뒤 데이터를 복원한다. 일부 테이블만 사라졌다면 기존 DB에 마이그레이션을 덧대지 말고 빈 DB에서 재구축하는 쪽이 안전하다. Edge Function · secret · 웹훅 · Max Rows 같은 프로젝트 설정은 마이그레이션에 없으니 따로 맞춘다.
-- 기준선이 운영과 **의도적으로 다른 곳**: anon · authenticated의 `TRUNCATE · REFERENCES · TRIGGER` 권한(대시보드 기본값, PostgREST로는 못 씀)과 `horoscopes`의 웹훅 트리거 `horoscope_notify`(→ notifications.md)는 넣지 않았다.
+- 기준선이 운영과 **의도적으로 다른 곳**: `TRUNCATE · REFERENCES · TRIGGER · MAINTAIN` 권한(대시보드 기본값, PostgREST로는 못 씀)과 `horoscopes`의 웹훅 트리거 `horoscope_notify`(운영에서도 DISABLED, → notifications.md)는 넣지 않았다.
 - 운영과 어긋났는지 다시 볼 땐 `supabase/scripts/inspect-schema.sql`(읽기 전용 카탈로그 조회 — 구조 · RLS · 정책 · ACL(PUBLIC 포함) · 트리거 활성화 · 소유자 · 함수 본문)을 **올바른 프로젝트**의 SQL Editor에서 돌려 CSV로 받고, 같은 쿼리를 마이그레이션을 적용한 PGlite에 돌려 비교한다. 결과의 함수 본문·트리거 인자에 키가 박혀 있을 수 있으니 CSV는 레포 밖에 둔다.
 - `supabase/tests/*.test.mjs`는 빈 PGlite에 **전체 마이그레이션**을 적용한 스키마로 돈다(Supabase 역할 · `extensions` 스키마만 흉내 낸다). 특정 마이그레이션 자체를 검증할 땐 그 직전까지만 적용한다(`setup(before)`). 실행법은 각 파일 상단.
 - 운세 `horoscopes`의 PK는 `id`(uuid)이고 `(date, zodiac_sign)`은 UNIQUE 제약이다. upsert의 `onConflict`는 이 UNIQUE를 쓴다.
