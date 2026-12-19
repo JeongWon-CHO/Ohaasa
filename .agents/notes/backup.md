@@ -4,7 +4,7 @@
 
 - **가장 아픈 손실은 원본 운세 테이블이다.** 방송사 API는 당일치만 주므로 `horoscopes`(+ `gogo_horoscopes` · `mezamashi_horoscopes`) 누적분은 날아가면 복구 수단이 없다. `user_devices`가 날아가면 전 사용자가 앱을 다시 열 때까지 알림이 끊긴다.
 - **`pg_dump`가 아니라 PostgREST로 뜬다**(`.github/scripts/backup-tables.py`). DB 비밀번호 없이 `SUPABASE_SERVICE_ROLE_KEY` 하나로 끝나기 때문이다(pg_dump 경로는 pooler 접속 · 비밀번호 인코딩 · PG17 클라이언트 버전까지 맞아야 해서 실패 지점이 많았다).
-  - **스키마 DDL은 담기지 않는다 — 데이터만이다.** 그런데 일부 테이블은 DDL이 저장소에 없다(→ supabase.md).
+  - **스키마 DDL은 담기지 않는다 — 데이터만이다.** 테이블이 통째로 사라지면 `supabase/migrations/`로 스키마를 먼저 되살린 뒤 데이터를 넣는다(→ supabase.md).
   - **반드시 `service_role` 키여야 한다.** anon은 `notification_log` · `*_reports`에 SELECT 권한이 없다.
 - **`PAGE = 500`은 `db-max-rows`(1000)보다 작아야 한다.** 정렬 키 필수, 합성 PK는 두 컬럼 모두. `notification_log`는 정렬 키를 OpenAPI 스키마에서 동적으로 고른다.
 - **조용한 실패 방지 장치 셋**: ① 응답이 배열이 아니면(에러 JSON) 즉시 중단 ② `horoscopes` · `user_devices`가 0행이면 실패 ③ `manifest.json`에 테이블별 행 수 기록.

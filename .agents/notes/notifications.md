@@ -11,7 +11,7 @@ Step Functions 크롤 성공 직후 ──────────────�
 ```
 
 - **발송 주체는 EF 하나다.** `backend/src/notifications/sender.ts` · `receipt-poller.ts`는 **아무도 import하지 않는 미사용 코드**다(커밋 `bd425ef`에서 연결이 끊겼다). 삭제 후보.
-- 예전의 Database Webhook(`horoscope_notify`, aries row 1회 처리)은 비활성화 대상이다(`infra/aws/DEPLOYMENT.md`). 운영에서 실제로 꺼졌는지는 대시보드에서 확인할 것.
+- 예전의 Database Webhook(`horoscope_notify`)은 비활성화 대상인데(`infra/aws/DEPLOYMENT.md`) **2026-12-19 기준 운영에 아직 살아 있다** — `horoscopes` INSERT마다 Edge Function을 본문 `{}`로 부른다. 지금 Edge Function은 `date` · `scheduled_time`이 없으면 400으로 거절하므로 알림은 안 나가고 호출만 낭비된다. 트리거 인자에 service_role 키가 박혀 있어 마이그레이션에는 옮기지 않았다. 지우는 건 운영 DB 작업이라 명시 요청 시에만(Database → Webhooks).
 - dispatcher는 응답이 하나라도 non-2xx면 throw → Lambda 재시도 2회 → DLQ → 알람.
 - 스케줄 기본값은 `DISABLED`(`infra/aws/template.yaml`).
 

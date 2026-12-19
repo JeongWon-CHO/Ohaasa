@@ -24,7 +24,7 @@ AWS (infra/aws, SAM — 배포 절차는 infra/aws/DEPLOYMENT.md)
   └─ broadcast collector (06:05–07:45 KST, 20분 간격) → gogo_horoscopes · mezamashi_horoscopes
 
 Supabase
-  ├─ horoscopes (PK date+zodiac_sign) · gogo_horoscopes · mezamashi_horoscopes
+  ├─ horoscopes (UNIQUE date+zodiac_sign) · gogo_horoscopes · mezamashi_horoscopes
   ├─ resolved_horoscopes 뷰 — 날짜마다 "완전한" 소스 하나만 노출
   └─ user_devices · notification_log · 커뮤니티 테이블
 
