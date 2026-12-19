@@ -5,13 +5,15 @@
 
 모드(빈 DB에 전체 복원하면 둘의 결과는 같다):
   missing    (기본) 지금 DB에 없는 행만 넣는다. 남아 있는 행은 건드리지 않는다. 지워진 행을 되살릴 때.
-  overwrite  남아 있는 행도 백업 값으로 되돌린다(잘못된 UPDATE를 되돌릴 때). 단 관리 상태는 약해지지 않는다 —
-             hidden_at은 풀리지 않고, 처리 이력은 처리됨 → 대기로 돌아가지 않으며, 차단 행은 그대로 둔다.
+  overwrite  남아 있는 행도 백업 값으로 되돌린다(잘못된 UPDATE를 되돌릴 때). 단 되돌리면 안 되는 상태는 지킨다 —
+             hidden_at은 풀리지 않고, 처리 이력은 처리됨 → 대기로 돌아가지 않으며, 차단 · 알림 발송 기록 ·
+             기기(수신 여부 · 알림 시간 · 토큰 · 발송 상태)는 남아 있는 행을 바꾸지 않는다.
 
 출력(출력 디렉터리는 새 폴더여야 한다):
   restore.sql  **트랜잭션 하나.** 트리거 상태 기록 · 끄기 → 테이블별 insert → 이번 복원이 넣거나 바꾼 행에 한해
                파생 상태 맞추기 → 트리거를 원래 상태로 → 같은 범위의 정합성 검사(어긋나면 예외 → 전부 롤백) → commit.
                커밋 전에는 다른 세션에 아무것도 보이지 않으므로 복원 도중 노출 공백이 없다.
+  restore.sql은 커밋 뒤 테이블별 결과표(백업 행 · 쓴 행 · 건너뛴 행)와 주의 항목을 보여준다.
   verify.sql   DB 전체 기준 정합성 보고(정보용). 운영자가 직접 내린 판단(신고가 남은 글을 다시 공개 등)도 잡힌다.
 
 PostgREST(service_role)로 되돌리지 않는 이유:
@@ -78,8 +80,19 @@ MERGE = {
         "notified_at": "coalesce(t.notified_at, excluded.notified_at)",
     },
 }
-# overwrite에서도 남아 있는 행을 바꾸지 않는 테이블. 차단의 사유 · 시각은 지금 DB가 맞다.
-KEEP_EXISTING = {"community_bans"}
+# overwrite에서도 남아 있는 행을 바꾸지 않는 테이블(없는 행은 넣는다).
+#   community_bans    차단 사유 · 시각은 지금 DB가 맞다.
+#   notification_log  발송 배치 상태. 되돌리면 끝난 배치가 '발송 중'으로 돌아가 같은 날 다시 보낸다.
+#   user_devices      수신 여부 · 알림 시간 · 푸시 토큰 · 발송 상태(notification_state)는 사용자의 최신 선택이거나
+#                     서버의 발송 기록이다. 되돌리면 수신 거부한 사용자에게 보내거나 중복 발송 · 발송 중단이 난다.
+#                     이 테이블의 잘못된 UPDATE는 백업 파일을 보고 손으로 고친다.
+KEEP_EXISTING = {"community_bans", "notification_log", "user_devices"}
+
+# 넣지 않는 행. 처리 이력은 처리 후 90일이 지나면 지운다(notify-community-moderation.mjs의 retentionCutoff와 같다).
+# 백업은 30일 보관이라 그 사이 보존 기간이 지나 지운 기록이 되살아날 수 있다.
+ROW_FILTER = {
+    "community_moderation_events": "(x.status = 'pending' or x.resolved_at >= now() - interval '90 days')",
+}
 
 # 이번 복원이 넣거나 바꾼 행을 모은다. 파생 상태 보정과 검사는 이 범위에서만 한다.
 #   테이블 → (모을 임시 테이블, 반환할 컬럼, 새로 넣은 행인지 기록할지)
@@ -93,6 +106,9 @@ AFFECTS = {
     "community_bans": ("_affected_bans", "device_id", True),
 }
 AFFECTED_TABLES = """\
+-- 결과표는 커밋 뒤에도 이 세션에서 보이도록 on commit drop을 붙이지 않는다(세션이 끝나면 사라진다).
+drop table if exists pg_temp._restore_summary;
+create temp table _restore_summary (item text, backup_rows int, written int);
 create temp table _affected_answers (id uuid, inserted boolean) on commit drop;
 create temp table _affected_replies (id uuid, inserted boolean) on commit drop;
 create temp table _affected_bans (id text, inserted boolean) on commit drop;"""
@@ -219,11 +235,12 @@ def insert_sql(table: str, pk: list, rows: list, mode: str) -> list:
     # 부모가 복원 시점 DB에 없는 자식 행은 넣지 않는다(부모를 뜬 뒤 생긴 쌍은 자식만 백업에 들어간다).
     # 같은 트랜잭션에서 먼저 넣은 부모와, 복원 대상 DB에 원래 있던 부모를 모두 본다.
     parent = PARENTS.get(table)
-    orphan_filter = (
-        f"\n where exists (select 1 from public.{quote_ident(parent[1])} p where p.{quote_ident(parent[2])} = x.{quote_ident(parent[0])})"
-        if parent
-        else ""
-    )
+    conditions = []
+    if parent:
+        conditions.append(f"exists (select 1 from public.{quote_ident(parent[1])} p where p.{quote_ident(parent[2])} = x.{quote_ident(parent[0])})")
+    if table in ROW_FILTER:
+        conditions.append(ROW_FILTER[table])
+    row_filter = ("\n where " + " and ".join(conditions)) if conditions else ""
     affects = AFFECTS.get(table)
 
     out = [f"-- {table}: {len(rows)} rows ({mode})"]
@@ -237,19 +254,51 @@ def insert_sql(table: str, pk: list, rows: list, mode: str) -> list:
             tag = "r" + secrets.token_hex(8)
         statement = (
             f"insert into {target} as t ({cols})\n"
-            f"select {cols} from jsonb_populate_recordset(null::{target}, ${tag}${payload}${tag}$::jsonb) x{orphan_filter}\n"
+            f"select {cols} from jsonb_populate_recordset(null::{target}, ${tag}${payload}${tag}$::jsonb) x{row_filter}\n"
             f"{conflict}"
         )
+        # 실제로 들어가거나 바뀐 행만 반환된다(건너뛴 행은 반환되지 않는다). 쓴 행 수는 결과표에 남긴다.
         if affects:
             sink, column, track_new = affects
-            # 실제로 들어가거나 바뀐 행만 반환된다(do nothing으로 건너뛴 행은 범위에 들지 않는다).
             inserted = "(xmax = 0)" if track_new else "false"
-            statement = (
-                f"with w as (\n{statement}\nreturning {quote_ident(column)} as id, {inserted} as inserted\n)\n"
-                f"insert into {sink} select id, inserted from w"
-            )
-        out.append(statement + ";")
+            returning = f"returning {quote_ident(column)} as id, {inserted} as inserted"
+            sink_cte = f", s as (insert into {sink} select id, inserted from w)\n"
+        else:
+            returning = "returning 1"
+            sink_cte = ""
+        n_rows = len(rows[i : i + CHUNK])
+        out.append(
+            f"with w as (\n{statement}\n{returning}\n)\n{sink_cte}"
+            f"insert into _restore_summary select '{table}', {n_rows}, count(*) from w;"
+        )
     return out
+
+
+# 결과표의 주의 항목. 실패로 보지는 않는다(운영자가 판단할 일).
+NOTICES = [
+    # 남아 있던 글에 신고를 되살려 임계값을 넘겼지만, 공개 여부는 운영자 판단일 수 있어 숨기지 않았다.
+    ("주의: 신고를 되살려 임계값을 넘긴 기존 답변(공개 중)",
+     f"select count(*) from public.question_answers where hidden_at is null and report_count >= {ANSWER_THRESHOLD} and id in (select id from _affected_answers where not inserted)"),
+    ("주의: 신고를 되살려 임계값을 넘긴 기존 답글(공개 중)",
+     f"select count(*) from public.question_answer_replies where hidden_at is null and report_count >= {REPLY_THRESHOLD} and id in (select id from _affected_replies where not inserted)"),
+]
+
+
+def summary_sql() -> list:
+    """커밋 직전에 주의 항목을 적고, 커밋 뒤 결과표를 보여준다."""
+    notices = "\n".join(
+        f"insert into _restore_summary select $n${name}$n$, null, ({query});" for name, query in NOTICES
+    )
+    return [notices]
+
+
+SUMMARY_SELECT = """\
+-- 결과: 테이블별 백업 행 · 쓴 행(넣거나 바꾼 행) · 건너뛴 행. 건너뛴 행은 이미 있는 행(missing · 유지 테이블),
+-- 다른 UNIQUE와 충돌한 행, 부모가 없는 행, 보존 기간이 지난 처리 이력이다.
+select item, sum(backup_rows) as backup_rows, sum(written) as written,
+       sum(backup_rows) - sum(written) as skipped
+  from _restore_summary group by item
+ order by min(case when backup_rows is null then 1 else 0 end), item;"""
 
 
 def assert_sql() -> str:
@@ -397,7 +446,8 @@ def main() -> None:
     body += ["-- 테이블 사이의 파생 상태(이번 복원이 건드린 범위만)", RECONCILE_SQL]
     for table in guarded:
         body += triggers_restore(table)
-    body += [assert_sql(), "commit;", ""]
+    body += summary_sql()
+    body += [assert_sql(), "commit;", SUMMARY_SELECT, ""]
 
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "restore.sql"), "w", encoding="utf-8") as f:

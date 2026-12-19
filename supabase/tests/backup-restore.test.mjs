@@ -281,10 +281,15 @@ test('where 절 사고(삭제 · 수정) 뒤 overwrite로 덮어쓰면 백업 �
     await source.query(`update question_answers set body = '망가짐', like_count = 99 where id = $1`, [ids.a2]);
     await source.exec(`update user_devices set notifications_enabled = false; delete from community_bans;
                        update community_moderation_events set status = 'pending', resolved_at = null, resolution_note = null;`);
+    const devicesNow = (await snapshot(source)).user_devices;
 
     assertVerified(await apply(source, convert(backupDir, undefined, 'overwrite')));
     const after = await snapshot(source);
-    for (const [table] of TABLES) assert.deepEqual(after[table], before[table], table);
+    for (const [table] of TABLES) {
+      // user_devices는 overwrite에서도 남아 있는 행을 바꾸지 않는다(수신 여부를 되돌려 켜지 않는다) → 손으로 고친다.
+      if (table === 'user_devices') assert.deepEqual(after[table], devicesNow, table);
+      else assert.deepEqual(after[table], before[table], table);
+    }
     assert.deepEqual(await triggerStates(source), triggersBefore);
   });
 });
@@ -650,5 +655,81 @@ test('missing 모드는 남아 있는 행을 건드리지 않고, 다른 UNIQUE�
       { device_id: device(2), push_token: null, zodiac_sign: 'pisces' },
     ]);
     assert.equal((await source.query(`select count(*)::int n from horoscopes`)).rows[0].n, 1212, '지워진 행은 되살린다');
+  });
+});
+
+async function summary(db) {
+  const rows = (await db.query(`select item, sum(backup_rows)::int b, sum(written)::int w from _restore_summary group by item`)).rows;
+  return Object.fromEntries(rows.map((r) => [r.item, { backup: r.b, written: r.w }]));
+}
+
+test('overwrite는 알림 발송 기록 · 기기 상태(수신 거부 · 발송 상태)를 되돌리지 않는다', async () => {
+  const source = await freshDb();
+  const dir = await mkdtemp(join(tmpdir(), 'ohaasa-restore-'));
+  try {
+    await seed(source);
+    // 07:30 백업 시점: 06:30 배치가 아직 발송 중이었다.
+    await source.exec(`update notification_log set status = 'running', finished_at = null where scheduled_time = '06:30'`);
+    const backupDir = await dump(source, dir);
+    // 백업 이후: 배치가 끝나고, 기기 1이 발송 기록을 받고, 기기 2는 수신을 껐다.
+    await source.exec(`update notification_log set status = 'succeeded', finished_at = now(), succeeded_count = 1 where scheduled_time = '06:30'`);
+    await source.query(`update user_devices set notification_state = '{"daily_horoscope":{"last_sent_at":"2026-12-19T06:30:00+09:00"}}' where device_id = $1`, [device(1)]);
+    await source.query(`update user_devices set notifications_enabled = false where device_id = $1`, [device(2)]);
+    const now = await snapshot(source);
+
+    assertVerified(await apply(source, convert(backupDir, undefined, 'overwrite')), { allowRowsDiff: true });
+    const after = await snapshot(source);
+    assert.deepEqual(after.notification_log, now.notification_log, '끝난 배치가 발송 중으로 돌아가지 않는다');
+    assert.deepEqual(after.user_devices, now.user_devices, '수신 거부 · 발송 상태 유지');
+    const result = await summary(source);
+    assert.deepEqual(result.notification_log, { backup: 2, written: 0 });
+    assert.deepEqual(result.user_devices, { backup: 2, written: 0 });
+  } finally {
+    await source.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('결과표: 테이블별로 쓴 행 · 건너뛴 행과, 신고를 되살려 임계값을 넘긴 기존 글을 알려준다', async () => {
+  await withBackup(async ({ source, dir, ids }) => {
+    await source.exec('set role anon');
+    for (const n of [80, 81, 82, 83]) await source.query(`insert into question_answer_reports (answer_id, device_id, reason) values ($1, $2, 'other')`, [ids.a2, device(n)]);
+    await source.exec('reset role');
+    await source.query(`update question_answers set hidden_at = null where id = $1`, [ids.a2]); // 운영자가 다시 공개
+    const backupDir = await dump(source, join(dir, 'with-reports'));
+    // 신고가 지워졌다 → 되살리면 a2(공개 중)가 다시 임계값을 넘는다.
+    await source.query(`delete from question_answer_reports where answer_id = $1`, [ids.a2]);
+    await source.query(`update question_answers set report_count = 0 where id = $1`, [ids.a2]);
+
+    await apply(source, convert(backupDir, ANSWER_GROUP));
+    const result = await summary(source);
+    assert.deepEqual(result.question_answer_reports, { backup: 8, written: 4 }, '없던 4건만 썼다');
+    assert.deepEqual(result.question_answers, { backup: 2, written: 0 }, 'missing: 남아 있는 답변은 건너뜀');
+    assert.equal(result['주의: 신고를 되살려 임계값을 넘긴 기존 답변(공개 중)'].written, 1);
+    assert.equal((await source.query(`select hidden_at from question_answers where id = $1`, [ids.a2])).rows[0].hidden_at, null, '숨기지는 않는다');
+  });
+});
+
+test('집계 보정은 범위 밖 글을 건드리지 않는다', async () => {
+  await withBackup(async ({ source, backupDir, ids }) => {
+    // 범위 밖 글의 좋아요 수를 일부러 틀리게 둔다. 운세만 복원한 뒤에도 그대로여야 한다.
+    await source.query(`update question_answers set like_count = 42 where id = $1`, [ids.a2]);
+    await source.query(`delete from horoscopes where date = '2026-01-01'`);
+    await apply(source, convert(backupDir, ['horoscopes']));
+    assert.equal((await source.query(`select like_count from question_answers where id = $1`, [ids.a2])).rows[0].like_count, 42);
+  });
+});
+
+test('보존 기간(처리 후 90일)이 지난 처리 이력은 되살리지 않는다', async () => {
+  await withBackup(async ({ source, dir, ids }) => {
+    await source.exec(`update community_moderation_events set resolved_at = now() - interval '100 days' where status <> 'pending'`);
+    const expired = (await source.query(`select count(*)::int n from community_moderation_events where status <> 'pending'`)).rows[0].n;
+    assert.ok(expired > 0);
+    const backupDir = await dump(source, join(dir, 'aged'));
+    await source.exec(`delete from community_moderation_events where status <> 'pending'`); // 정리 워크플로가 지웠다
+
+    await apply(source, convert(backupDir, ['community_moderation_events']));
+    assert.equal((await source.query(`select count(*)::int n from community_moderation_events where status <> 'pending'`)).rows[0].n, 0);
+    assert.deepEqual((await summary(source)).community_moderation_events.written, 0);
   });
 });
