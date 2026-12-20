@@ -5,10 +5,11 @@ import { router } from 'expo-router';
 import { BottomSheet } from '@/src/components/common/BottomSheet';
 import { colors } from '@/src/constants/design';
 import { useBroadcastHoroscopes } from '@ohaasa/shared/hooks/useBroadcastHoroscopes';
-import { BROADCAST_SOURCES } from '@ohaasa/shared/lib/broadcastHoroscopes';
-import { HOROSCOPE_SOURCE_LABELS, type HoroscopeSource } from '@ohaasa/shared/types/horoscope';
+import { useHoroscopeSources } from '@ohaasa/shared/hooks/useHoroscopeSources';
+import { type HoroscopeSource } from '@ohaasa/shared/types/horoscope';
 
-function BroadcastRow({ source, currentSource, visible, onSelect }: {
+function BroadcastRow({ label, source, currentSource, visible, onSelect }: {
+  label: string;
   source: HoroscopeSource;
   currentSource?: HoroscopeSource;
   visible: boolean;
@@ -21,7 +22,7 @@ function BroadcastRow({ source, currentSource, visible, onSelect }: {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${HOROSCOPE_SOURCE_LABELS[source]}${error ? ' 다시 시도' : ''}`}
+      accessibilityLabel={`${label}${error ? ' 다시 시도' : ''}`}
       accessibilityState={{ selected, disabled }}
       disabled={disabled}
       onPress={error ? retry : onSelect}
@@ -29,7 +30,7 @@ function BroadcastRow({ source, currentSource, visible, onSelect }: {
     >
       <Feather name="tv" size={20} color={disabled ? colors.textSoft : colors.apricotDark} />
       <View style={styles.copy}>
-        <Text style={styles.name}>{HOROSCOPE_SOURCE_LABELS[source]}</Text>
+        <Text style={styles.name}>{label}</Text>
         <Text style={styles.date}>
           {loading ? '불러오는 중' : error ? '불러오지 못했어요 · 다시 시도' : date ? `${date.replaceAll('-', '.')} 방송` : '저장된 운세가 없어요'}
         </Text>
@@ -43,6 +44,7 @@ function BroadcastRow({ source, currentSource, visible, onSelect }: {
 
 export function BroadcastPicker({ currentSource }: { currentSource?: HoroscopeSource }) {
   const [visible, setVisible] = useState(false);
+  const { sources, failed, loaded, labelFor } = useHoroscopeSources(visible);
   return (
     <>
       <Pressable
@@ -57,8 +59,9 @@ export function BroadcastPicker({ currentSource }: { currentSource?: HoroscopeSo
       </Pressable>
       <BottomSheet visible={visible} onClose={() => setVisible(false)}>
         <View style={styles.handle} />
-        {BROADCAST_SOURCES.map(source => (
-          <BroadcastRow key={source} source={source} currentSource={currentSource} visible={visible}
+        {!sources.length && (failed ? <Text>방송 목록을 불러오지 못했어요. 다시 열어 주세요.</Text> : loaded ? <Text>등록된 방송이 없어요.</Text> : <ActivityIndicator />)}
+        {sources.map(({ source }) => (
+          <BroadcastRow label={labelFor(source)} key={source} source={source} currentSource={currentSource} visible={visible}
             onSelect={() => {
               setVisible(false);
               router.push({ pathname: '/broadcast/[source]', params: { source } });

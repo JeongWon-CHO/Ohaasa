@@ -1,7 +1,4 @@
-import {
-  HOROSCOPE_SOURCE_LABELS,
-  type HoroscopeSource,
-} from '@ohaasa/shared/types/horoscope';
+import { sourceLabel, standardInfo, usesMezamashi } from '@ohaasa/shared/lib/horoscopePresentation';
 import { MezamashiShareCard } from './MezamashiShareCard';
 import { isTodayHoroscope } from '@ohaasa/shared/lib/horoscopeDate';
 import { forwardRef } from 'react';
@@ -22,16 +19,14 @@ const CIRCLE_SIZE = 100;
 const GLOW_SIZE = CIRCLE_SIZE + 32;
 const GLOW_CENTER = GLOW_SIZE / 2;
 const DASH_RADIUS = CIRCLE_SIZE / 2 + 8;
-const MAX_STARS = 6;
 
 interface ShareCardProps {
   horoscope: Horoscope;
   zodiac: ZodiacInfo;
 }
 
-function formatShareDate(dateStr: string, source: HoroscopeSource): string {
+function formatShareDate(dateStr: string, label: string): string {
   const [, month, day] = dateStr.split('-').map(Number);
-  const label = HOROSCOPE_SOURCE_LABELS[source];
   return `${month}월 ${day}일 ${label}`;
 }
 
@@ -75,27 +70,12 @@ function ShareInfoGrid({
   horoscope: Horoscope;
   inline?: boolean;
 }) {
-  const luckyItem =
-    horoscope.lucky_item_ohaasa_ko ??
-    horoscope.lucky_item_ohaasa ??
-    horoscope.lucky_item_ko ??
-    horoscope.lucky_item;
-
-  /* 고고 컬러 열 — 평일 비노출. 메인 화면(GogoInfoGrid)과 같은 규칙을 쓴다.
-     되살릴 때는 두 파일을 함께 고칠 것. */
-  const showGogoColor = horoscope.source === 'gogo';
-  const luckyColor = showGogoColor
-    ? (horoscope.lucky_color_ko ?? horoscope.lucky_color)
-    : null;
+  const { scale, luckyItem, luckyColor } = standardInfo(horoscope);
 
   const hasLucky =
     luckyColor !== null || luckyItem !== null || horoscope.lucky_place !== null;
-  /* 평일 오하아사에는 고고별자리 '오늘의 운'을 표시하지 않는다.
-     기존 상시 표시 설정은 주석으로 보관한다. 공유 이미지에도 같은 규칙을 적용한다.
-     const showGogoScore = true; */
-  const showGogoScore = horoscope.source === 'gogo';
   const hasScore =
-    showGogoScore &&
+    scale > 0 &&
     ((horoscope.love_score !== null && horoscope.love_score > 0) ||
       (horoscope.work_score !== null && horoscope.work_score > 0) ||
       (horoscope.money_score !== null && horoscope.money_score > 0) ||
@@ -145,7 +125,7 @@ function ShareInfoGrid({
             <View key={label} style={infoStyles.starRow}>
               <Text style={infoStyles.starLabel}>{label}</Text>
               <View style={infoStyles.stars}>
-                {Array.from({ length: MAX_STARS }).map((_, i) => (
+                {Array.from({ length: scale }).map((_, i) => (
                   <FontAwesome
                     key={i}
                     name="star"
@@ -166,9 +146,10 @@ export const ShareCard = forwardRef<View, ShareCardProps>(function ShareCard(
   { horoscope, zodiac },
   ref,
 ) {
-  if (horoscope.source === 'mezamashi' && horoscope.mezamashi) {
+  if (usesMezamashi(horoscope) && horoscope.mezamashi) {
     return (
       <MezamashiShareCard
+        label={sourceLabel(horoscope.source_config)}
         ref={ref}
         horoscope={horoscope.mezamashi}
         zodiac={zodiac}
@@ -176,7 +157,7 @@ export const ShareCard = forwardRef<View, ShareCardProps>(function ShareCard(
     );
   }
 
-  const dateLabel = formatShareDate(horoscope.date, horoscope.source);
+  const dateLabel = formatShareDate(horoscope.date, sourceLabel(horoscope.source_config));
   const advice = horoscope.advice_ko ?? horoscope.advice;
   const adviceFontSize = (advice?.length ?? 0) > 55 ? 11 : 12;
 

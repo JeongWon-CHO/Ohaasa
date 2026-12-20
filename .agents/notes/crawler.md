@@ -28,7 +28,8 @@ GitHub Actions:
 | --- | --- | --- |
 | asahi (오하아사) | `https://www.asahi.co.jp/data/ohaasa2020/horoscope.json` (`crawler/fetcher.ts`) | 평일 메인 |
 | gogo (グッド!モーニング) | `tv-asahi.co.jp/goodmorning/uranai/` HTML (`gogo/fetcher.ts`) | 평일엔 오하아사 행에 색상·점수 병합, **주말(토·일) 메인**(`source='gogo'`) |
-| mezamashi (フジ) | `fujitv.co.jp/meza/uranai/data/uranai.json` | 주말 gogo가 없거나 불완전할 때 대체 |
+| mezamashi | 후지TV 공식 JSON | 평일·토요일 대체 |
+| wich | wich.co.jp/uranai/unsei/today/ · tomorrow/ | 매일 05:30 기존 Lambda에서 병렬 수집. 페이지 날짜가 오늘인 경우만 사용한다. 12개 본문·색상·아이템을 번역하고 연애·직장·금전 별점(5점 만점)을 함께 저장한다. 건강운 및 개운 행동 제외 |
 
 - 평일/주말 판정은 JST 요일(`isWeekendJST()`, `main.ts`). 원본 날짜가 오늘과 다르면 stale.
 - **주말엔 `--force`여도 stale gogo를 저장하지 않는다**(`main.weekend.test.ts`).
@@ -39,10 +40,10 @@ GitHub Actions:
 - 메인 크롤러 → `horoscopes` upsert(`onConflict: date,zodiac_sign`). **PK가 `(date, zodiac_sign)`이라 같은 날 소스별로 따로 저장되지 않는다.**
   - 필드: `date · zodiac_sign · zodiac_name · rank · advice · advice_ko · source` + `lucky_*` · `*_score`.
 - 주말 대체 경로 → `mezamashi_horoscopes`.
-- **`resolved_horoscopes` 뷰**(`20261026010000_resolved_horoscopes.sql`, `security_invoker`) — 날짜마다 완전한 소스 하나만 노출한다.
+- **`resolved_horoscopes_v2`** (20261219000000_wich.sql) — 날짜별 한 소스만 노출한다.
   - 완전 = 12개 별자리 · 12개 서로 다른 rank · advice 비어 있지 않음 · 날짜 ≤ JST 오늘.
-  - 우선순위: 평일 ohaasa, 주말 gogo → mezamashi. 2026-10-26 이전 날짜는 ohaasa·gogo 모두 허용.
-  - `gogo_horoscopes`는 참조하지 않는다. `advice_ko` 유무도 보지 않는다.
+  - 2026-12-19부터 평일 ohaasa → mezamashi → wich, 토요일 gogo → mezamashi → wich, 일요일 gogo → wich. 이전 이력은 기존 규칙을 유지한다.
+  - gogo_horoscopes는 참조하지 않는다. 2026-12-19부터 번역 12개도 필수다.
 
 ## 번역
 
@@ -55,7 +56,7 @@ GitHub Actions:
 ## 함정
 
 - **"완전성" 조건이 세 곳에 복제돼 있다** — SQL 뷰, `lambda/crawl-handler.ts`의 partial 판정(12행 모두 `advice_ko`), Edge Function의 발송 준비 판정. 하나만 바꾸면 어긋난다. 뷰는 실제 PostgreSQL(PGlite)로 검증하는 테스트가 있다(`mezamashi/resolved-view.test.ts`).
-- **번역 실패도 크롤 실패다.** `advice_ko` 하나라도 null → `partial` → 20분 대기 재시도 → 결국 상태 머신 Fail. 그날 알림도 `deferred`로 밀린다.
+- 06시 전에 대체 소스만 준비되면 partial로 주 방송 재시도를 유지한다. 06시에는 별도 스케줄러가 준비된 출처로 발송한다.
 - CLI 종료 코드: 크롤 실패 exit 1, 데이터 없음 exit 2(`main.ts`). Lambda는 상태를 반환하거나 throw한다.
 - `lambda/runtime.ts`의 Node 버전 검사는 `backend/package.json`의 `engines`와 일치해야 한다.
 - `ops/daily-broadcast-collection.md`의 "Today's Cat fallback" 기록은 낡았다 — 해당 경로는 제거됐다(`gogo/source.ts`).
@@ -64,6 +65,14 @@ GitHub Actions:
 
 - **화면의 날짜(`DatePill` 등)는 "오늘"이 아니라 방송 기준일(`date` 컬럼)을 표시한다.** 크롤 전·주말에는 실제 오늘과 다를 수 있다.
 
-- 메인·날짜 목록: `resolved_horoscopes`(shared `useHoroscope.ts` · `useAvailableHoroscopeDates.ts` · `lib/latestBroadcast.ts`)
+- 메인·날짜 목록: `resolved_horoscopes_v2`(shared `useHoroscope.ts` · `useAvailableHoroscopeDates.ts` · `lib/latestBroadcast.ts`)
 - 통계 추이·월 목록: `horoscopes` + `.eq('source','ohaasa')` — 주말은 추이에서 빠진다.
-- 방송별 화면: `gogo_horoscopes` · `mezamashi_horoscopes`(`lib/broadcastHoroscopes.ts`)
+- 방송별 화면은 horoscope_sources 목록과 broadcast_horoscopes_v2를 사용한다. 고고는 메인과 독립된 gogo_horoscopes에서 읽는다.
+
+## 구버전 WICH 수동 지원
+
+- WICH 번역·재배포 허락을 확인한 뒤 사용한다. 이 명령은 자동 실행되지 않으며 알림을 발송하거나 출처를 고정하지 않는다.
+- backend에서 KST 오늘 또는 내일에 대해 `npm run wich:legacy -- --date 2026-12-27 --dry-run`으로 확인한다. 저장된 번역이 없으면 원문 날짜와 항목만 검증한다. 유료 번역과 DB 쓰기는 생략한다.
+- 실제 실행은 같은 명령에서 `--dry-run`을 뺀다. WICH 12행을 재사용하거나 수집·번역한 뒤 legacy_wich_dates에 날짜만 등록한다. horoscopes는 수정하지 않는다.
+- `--status`는 저장·등록·선택 상태만 조회한다. 전날에는 scheduled로 종료하며 당일 같은 명령을 플래그 없이 다시 실행하면 V1/V2 12건과 안내 문구를 비교한다. 이미 등록된 날짜에 중복 쓰지 않는다.
+- V1 앱은 WICH를 고고의 6점 UI에 원점수 그대로 표시한다. horoscopes를 직접 읽는 더 오래된 앱에는 적용되지 않는다.

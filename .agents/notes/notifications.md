@@ -20,12 +20,12 @@ Step Functions 크롤 성공 직후 ──────────────�
 1. **배치 dedup** — `notification_log` PK `(notification_type, date, scheduled_time)`.
    - `claim_notification_batch`(MIG): 처음이면 INSERT 후 true. 이미 있으면 `failed/partial/deferred`이거나 `running`이 15분을 넘긴 경우에만 다시 잡는다. 이미 `succeeded`면 200 `already_claimed`.
    - `finish_notification_batch`로 결과를 기록한다.
-2. **준비 확인** — `resolved_horoscopes` 12행 · 12개 별자리 · `advice_ko` 전부 존재. 아니면 `deferred` + **409**.
+2. **준비 확인** — 실발송은 기기 claim 전에 pin_daily_horoscope RPC로 출처를 고정한다. dry-run은 뷰만 읽는다. 번역 12건 미준비는 409, 조회 오류는 500.
 3. **기기 claim** — `claim_daily_horoscope_devices` RPC.
    - 조건: `notifications_enabled` · `push_token` not null · `notification_time = 슬롯` · `notification_state.daily_horoscope.last_sent_at`의 KST 날짜 ≠ 오늘.
    - keyset 페이지네이션(`device_id::text > after`, `order by device_id::text`, `limit ≤ 500`, `for update skip locked`). **조회와 동시에 `last_sent_at`을 기록한다** — 기기별 dedup이 여기서 일어난다.
    - `DEVICE_PAGE_SIZE = 500`(EF).
-4. **메시지** — title `"{한글 별자리} 오늘의 운세"`(mezamashi면 `"메자마시 운세"`), body는 `advice_ko` 첫 줄 150자, `data {zodiac_sign, date, source}`, priority high.
+4. **메시지** — title `"{한글 별자리} 오늘의 운세"`, body는 `advice_ko` 첫 줄 150자, `data {zodiac_sign, date, source}`, priority high.
 5. **발송** — 100개씩 chunk.
 6. **티켓 처리**
    - 토큰 형식 오류 · `DeviceNotRegistered` → `notifications_enabled = false`.
@@ -34,8 +34,8 @@ Step Functions 크롤 성공 직후 ──────────────�
 
 ## 함정
 
-- **데이터가 늦는 날은 dispatcher가 매번 409를 받아 알람·DLQ가 울린다.** 정상 동작이다 — 다음 실행이 `deferred` 슬롯을 다시 잡는다.
-- `resolved_horoscopes`는 `advice_ko` 빈 행도 통과시킨다. 번역 누락은 EF가 따로 거른다(→ crawler.md "완전성 조건 복제").
+- 10시 전에는 409 + deferred만 대기로 처리한다. 다음 실행이 다시 시도한다. 10시에도 미준비이면 오류로 처리하며 그 외 장애는 즉시 오류로 처리한다.
+- 2026-12-19부터 뷰와 EF 모두 번역이 완전한 출처만 사용한다. 모든 방송사가 같은 제목을 사용한다. dry-run은 resolved_horoscopes_v2를 읽고 실발송은 같은 뷰를 반환하는 RPC를 쓴다. 기기가 없거나 Expo 전송이 실패해도 이미 고정한 출처를 유지한다.
 - EF 인증은 `Authorization` 헤더 문자열 비교다. AWS 쪽 secret과 Edge secret `OHAASA_SERVICE_ROLE_KEY`가 다르면 401.
 - 슬롯 입력 검증: EF는 06:00–09:30 · 10:00만 받는다. DB CHECK도 같은 9개 슬롯(MIG). 슬롯 목록을 바꾸면 EF · MIG · `packages/shared/src/constants/notificationTime.ts` · infra 스케줄을 같이 바꾼다.
 - `dry_run`의 후보 수는 `last_sent_at` 필터 없이 세므로 실제보다 많다.

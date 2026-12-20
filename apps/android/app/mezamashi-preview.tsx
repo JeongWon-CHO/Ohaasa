@@ -1,3 +1,4 @@
+import { useHoroscopeSources } from '@ohaasa/shared/hooks/useHoroscopeSources';
 import { mezamashiToHoroscope } from '@ohaasa/shared/lib/mezamashi';
 import { ZODIAC_MAP } from '@ohaasa/shared/constants/zodiac';
 import { ShareCard } from '@/src/components/share/ShareCard';
@@ -28,6 +29,7 @@ function Preview() {
   const insets = useSafeAreaInsets();
   const [rank, setRank] = useState(12);
   const [showShare, setShowShare] = useState(false);
+  const { labelFor } = useHoroscopeSources(true);
   const { horoscopes, loading, error, retry } = useMezamashiHoroscopes();
   const horoscope = horoscopes.find((row) => row.rank === rank);
 
@@ -127,12 +129,13 @@ function Preview() {
           showShare ? (
             <View style={styles.sharePreview}>
               <ShareCard
-                horoscope={mezamashiToHoroscope(horoscope)}
+                horoscope={mezamashiToHoroscope(horoscope, labelFor("mezamashi"))}
                 zodiac={ZODIAC_MAP[horoscope.zodiac_sign]}
               />
             </View>
           ) : (
             <MezamashiFortune
+              label={labelFor("mezamashi")}
               key={horoscope.zodiac_sign}
               horoscope={horoscope}
             />

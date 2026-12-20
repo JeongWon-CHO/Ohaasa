@@ -6,7 +6,7 @@
 
 ## 프로젝트 개요
 
-일본 아침 방송 3곳(아사히 おはよう朝日です · 고고별자리 · 메자마시)의 별자리 운세를 수집·번역해 Supabase에 저장하고, React Native Expo 앱(Android · iOS)에 표시하며, 사용자가 고른 시각에 푸시 알림을 보낸다. 공개 UGC인 커뮤니티(오늘의 질문 · 답글 · 신고 · 차단)가 있다.
+일본 아침 방송 3곳(아사히 おはよう朝日です · 고고별자리 · 메자마시)과 대체 소스 WICH의 별자리 운세를 수집·번역해 Supabase에 저장하고, React Native Expo 앱(Android · iOS)에 표시하며, 사용자가 고른 시각에 푸시 알림을 보낸다. 공개 UGC인 커뮤니티(오늘의 질문 · 답글 · 신고 · 차단)가 있다.
 
 **로그인 없음.** 사용자는 `device_id`(AsyncStorage 영속 UUID, 재설치 시 재생성)로만 식별한다.
 
@@ -15,23 +15,23 @@
 ```
 AWS (infra/aws, SAM — 배포 절차는 infra/aws/DEPLOYMENT.md)
   ├─ Scheduler 05:30 KST → Step Functions (state-machine.asl.json)
-  │    ├─ crawl-handler Lambda: 수집 → 번역 → horoscopes upsert
+  │    ├─ crawl-handler Lambda: 주 방송과 WICH 병렬 수집 → 번역 → 저장
   │    │    stale·partial이면 20분 대기 후 재시도, 최대 3회 → 실패 시 NoFreshData
   │    └─ 성공 시 notification-dispatcher Lambda 호출
   ├─ Scheduler 06:00–10:00 KST, 30분 간격 → notification-dispatcher Lambda
   │    └─ 06:00~현재까지의 슬롯을 전부 순서대로 → Edge Function send-horoscope-notifications
-  │         └─ notification_log claim → resolved_horoscopes 준비 확인 → 기기 claim RPC → Expo Push
+  │         └─ notification_log claim → resolved_horoscopes_v2 준비 확인 → 기기 claim RPC → Expo Push
   └─ broadcast collector (06:05–07:45 KST, 20분 간격) → gogo_horoscopes · mezamashi_horoscopes
 
 Supabase
   ├─ horoscopes (PK date+zodiac_sign) · gogo_horoscopes · mezamashi_horoscopes
-  ├─ resolved_horoscopes 뷰 — 날짜마다 "완전한" 소스 하나만 노출
+  ├─ resolved_horoscopes 구버전 호환 뷰 · resolved_horoscopes_v2 뷰 — 날짜마다 "완전한" 소스 하나만 노출
   └─ user_devices · notification_log · 커뮤니티 테이블
 
 GitHub Actions — 크롤링은 수동 비상용(crawl-and-notify.yml)만 남았다.
   백업 · 커뮤니티 신고 메일 알림 · AI 예시 답변 생성 · 방송 갱신 시각 모니터링
 
-앱 — 운세는 resolved_horoscopes, 통계 추이는 horoscopes(source='ohaasa')를 읽는다
+앱 — 운세는 resolved_horoscopes_v2, 통계 추이는 horoscopes(source='ohaasa')를 읽는다
 ```
 
 ## 코드 배치
@@ -39,7 +39,7 @@ GitHub Actions — 크롤링은 수동 비상용(crawl-and-notify.yml)만 남았
 - `packages/shared/src/` (`@ohaasa/shared`) — 두 앱 공통: `context`(Zodiac · HoroscopeDate) · `lib`(Supabase 호출 · AsyncStorage 모듈 · 캐시 · 금칙어 필터) · `hooks` · `constants` · `types`. **플랫폼 무관 로직은 기본적으로 여기에 둔다.**
 - `apps/<플랫폼>/app/` — expo-router 화면. 탭 구성이 플랫폼마다 다르다(Android 4탭: 오늘·통계·커뮤니티·설정 / iOS 5탭: 오늘·일기·통계·커뮤니티·My).
 - `apps/<플랫폼>/src/` — 플랫폼별 UI 컴포넌트·훅, 알림(`lib/notifications.ts`). iOS 전용: journal · sketch · 커뮤니티 약관 · 차단 큐.
-- `backend/src/` — `crawler`(아사히) · `gogo` · `mezamashi` · `translator` · `db` · `lambda`(핸들러) · `main.ts`(CLI). `notifications/`는 **미사용 코드**다(→ notes/notifications.md).
+- `backend/src/` — `crawler`(아사히) · `gogo` · `mezamashi` · `wich` · `translator` · `db` · `lambda`(핸들러) · `main.ts`(CLI). `notifications/`는 **미사용 코드**다(→ notes/notifications.md).
 - `infra/aws/` — SAM 템플릿 · 상태 머신 · 운영 스크립트.
 - `supabase/` — `functions` · `migrations` · `tests`. git 추적 대상이다.
 - `docs/` — **GitHub Pages(`main:/docs`)로 서비스된다.** 앱이 링크하는 공개 페이지(개인정보처리방침 · 커뮤니티 가이드라인)만 둔다. 운영·배포 기록은 `.agents/notes/ops/`에 둔다.

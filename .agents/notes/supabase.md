@@ -40,3 +40,11 @@ anon key로 upsert하려면 INSERT · UPDATE · SELECT 세 정책이 모두 필�
 ## 마이그레이션 실행
 
 CI가 대신 실행하지 않는다. `supabase db push` 또는 대시보드 SQL Editor에서 수동 실행. 운영 DB에 SQL을 실행하는 것은 명시 요청이 있을 때만.
+
+## WICH 대체 운세
+
+- 20261219000000_wich.sql은 날짜별 출처를 daily_horoscope_sources에 기록한다. service_role 전용 pin_daily_horoscope가 첫 실발송 배치의 선택을 고정한다.
+- 운영 순서는 DB(V2 뷰와 별도 호환 마이그레이션) → 양 앱 새 출처 지원 → Edge Function → AWS 수집기·발송기다. 구버전 앱은 낯선 출처에 undefined를 표시하고 영속 캐시 저장을 건너뛰므로 호환성과 번역·배포 허락을 확인한 뒤 수집을 활성화한다. 발송 도중에는 전환하지 않는다.
+
+- horoscope_sources에서 표시 이름·표시 방식·점수·행운 항목·목록 순서를 관리한다. resolved_horoscopes_v2와 broadcast_horoscopes_v2는 source_config를 포함한다. 신규 방송사는 수집 및 SQL 후보·우선순위도 추가해야 한다.
+- 20261221000000_legacy_wich.sql은 기존 뷰를 resolved_horoscopes_v1_base로 보존한다. 등록일만 V2 결과를 기존 컬럼으로 투영하고 WICH를 gogo로 변환한다. 나머지는 기존 정책 그대로다. 종료 시 별도 마이그레이션에서 래퍼 뷰 제거 후 원래 이름을 복구하고 legacy_wich_dates를 제거한다.

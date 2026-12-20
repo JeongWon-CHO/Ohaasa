@@ -47,3 +47,17 @@ describe("notification dispatcher dry-run payload", () => {
     }]);
   });
 });
+
+it.each([
+  ["06:00",409,"deferred",false],
+  ["10:00",409,"deferred",true],
+  ["06:00",500,"deferred",true],
+  ["06:00",409,"conflict",true],
+] as const)("dispatcher %s HTTP %i %s",async(throughTime,status,state,alarm)=>{
+  vi.stubEnv("SUPABASE_URL","https://example.invalid");
+  vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY","test");
+  vi.stubGlobal("fetch",async()=>new Response(JSON.stringify({status:state}),{status}));
+  const run=handler({throughTime});
+  if(alarm)await expect(run).rejects.toThrow("failed");
+  else await expect(run).resolves.toMatchObject({slots:[{status:409,ok:false}]});
+});

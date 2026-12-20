@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react";
-import { View } from "react-native";
+import { PixelRatio, Platform, View } from "react-native";
 import { captureRef } from "react-native-view-shot";
 import * as Sharing from "expo-sharing";
 
@@ -23,11 +23,15 @@ export function useShareHoroscope({ showToast }: Options = {}) {
     );
     if (size.width <= 0 || size.height <= 0)
       throw new Error("카드 크기를 확인하지 못했습니다.");
+    // iOS ViewShot은 포인트에 화면 배율을 적용하고 Android는 픽셀을 받는다.
+    const scale = Platform.OS === "ios" ? PixelRatio.get() : 1;
+    const widthPx = 1080;
+    const heightPx = Math.round((widthPx * size.height) / size.width);
     return captureRef(cardRef, {
       format: "png",
       quality: 1,
-      width: 1080,
-      height: Math.round((1080 * size.height) / size.width),
+      width: widthPx / scale,
+      height: heightPx / scale,
     });
   }, []);
 
