@@ -2,7 +2,7 @@
 
 이 앱의 첫 공개 UGC. "내 생각을 먼저 남기게" 하는 게 핵심이라 작성 전에는 피드를 보여주지 않는다.
 
-> 운영 절차는 `.agents/notes/ops/community-safety-operations.md`. 스키마 근거는 → supabase.md — **기존 6개 테이블의 DDL · 트리거 · 임계값 · PEPPER는 저장소에 없다.** 아래에서 "(운영 DB)"로 표시한 값은 코드로 확인할 수 없으니 바꾸기 전에 SQL로 확인한다.
+> 운영 절차는 `.agents/notes/ops/community-safety-operations.md`. 스키마 근거는 `supabase/migrations/20260101000000_baseline_legacy_schema.sql`(6개 테이블 · `sync_*` 트리거 · 임계값 · PEPPER)과 `20261001000000_community_safety.sql`이다(→ supabase.md).
 
 ## 코드 위치
 
@@ -17,16 +17,16 @@
 - RLS는 `USING(true)`로 `device_id`를 베어러 토큰처럼 신뢰한다. **공개 피드 조회는 `device_id`를 절대 select하지 않는다.** 내 글 판별은 `fetchMyAnswerId()` · `fetchMyReplyIds()`로 따로 조회.
 - `question_answers`: `unique(question_date, device_id)` — 기기당 하루 1개. 작성·수정은 `upsert(onConflict: 'question_date,device_id')`.
   - **`ON CONFLICT DO UPDATE`여야 답글이 산다.** delete + insert로 바꾸면 수정할 때마다 답글이 cascade로 날아간다.
-- `question_answer_replies`: `unique(answer_id, device_id)` — 원글 하나에 기기당 답글 1개. 1단계만(답글의 답글 없음). 부모 삭제 시 cascade(운영 DB).
-- `like_count` · `report_count`는 트리거(`sync_*`, 운영 DB)가 동기화한다. 클라이언트가 증감하지 않는다.
+- `question_answer_replies`: `unique(answer_id, device_id)` — 원글 하나에 기기당 답글 1개. 1단계만(답글의 답글 없음). 부모 삭제 시 cascade.
+- `like_count` · `report_count`는 트리거(`sync_*`)가 동기화한다. 클라이언트가 증감하지 않는다.
 - 신고 테이블은 anon에게 **INSERT만**. 기기당 1건(PK `(answer_id, device_id)`), 중복은 23505 → 앱은 성공으로 처리. "내가 신고한 글"은 `moderation.ts`가 로컬에 기억한다.
-- **자동 숨김**: `report_count`가 임계값에 닿으면 `hidden_at`이 세팅된다(답변 4 · 답글 3 — 운영 DB). 답글이 낮은 이유는 접힌 영역이라 노출이 적어서다.
+- **자동 숨김**: `report_count`가 임계값에 닿으면 `hidden_at`이 세팅된다(답변 4 · 답글 3). 답글이 낮은 이유는 접힌 영역이라 노출이 적어서다.
   - 임계값은 트리거 함수(`sync_answer_report_count` 등) 안의 `hide_threshold` 상수 한 줄이다. 바꿀 땐 `create or replace function` 블록만 재실행하면 된다 — 트리거는 함수를 이름으로 참조한다.
   - 임계값을 낮추면 악용이 쉬워진다 — `device_id`가 재설치 시 재생성되므로 한 사람이 재설치를 반복해 아무 글이나 내릴 수 있다. 로그인 없이는 근본적으로 막을 수 없고, 복구가 SQL 두 줄이라는 점으로 상쇄한다.
 - **숨김 필터는 RLS가 아니라 쿼리**(`.is('hidden_at', null)`)에 있다. RLS SELECT에 걸면 숨겨진 행이 upsert의 `ON CONFLICT` → UPDATE RLS에서 막혀 에러가 나고 삭제도 조용히 실패한다.
 - 부모가 숨겨지면 답글은 트리거 없이 도달 불가가 된다(부모 id가 `.in()` 목록에 안 들어간다). 숨김 cascade 트리거를 달면 오신고 복구가 3단계가 되므로 달지 않았다.
 - **허위신고 복구는 두 단계**: 신고 기록 `delete` + `hidden_at = null`. 숨김만 풀면 `report_count`가 임계값 이상으로 남아 다음 신고 1건에 즉시 재숨김된다.
-- `author_hash` = `sha256(device_id || PEPPER)` 생성 컬럼(PEPPER `'ohaasa-author-hash-v1'` — 운영 DB). **답변·답글 테이블 간 바이트 단위로 같아야 한다** — 다르면 차단이 절반만 걸린다.
+- `author_hash` = `sha256(device_id || PEPPER)` 생성 컬럼(pgcrypto `digest`, PEPPER `'ohaasa-author-hash-v1'`). **답변·답글 테이블 간 바이트 단위로 같아야 한다** — 다르면 차단이 절반만 걸린다.
 - "올린 날에만 수정"은 **앱 UI에서만 막는다**(`canEditAnswer()` · `canEditByCreatedAt`). RLS는 `USING(true)`라 서버는 허용한다. 조여야 하면 UPDATE 정책에 `created_at::date = current_date`.
 
 ### 모더레이션 (2026-10 추가, `20261001000000_community_safety.sql`)

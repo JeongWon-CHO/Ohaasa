@@ -35,9 +35,11 @@ BASE_TABLES = [
     # 방송별 원본. horoscopes와 마찬가지로 방송사가 당일치만 주므로 날아가면 복구 수단이 없다.
     ("gogo_horoscopes", "date,zodiac_sign"),
     ("mezamashi_horoscopes", "date,zodiac_sign"),
-    # 커뮤니티 운영. 제재 목록과 신고 원문 스냅샷(원글이 삭제돼도 남는 유일한 기록).
-    ("community_bans", "device_id"),
+    # 커뮤니티 운영. 신고 원문 스냅샷(원글이 삭제돼도 남는 유일한 기록)과 제재 목록.
     ("community_moderation_events", "id"),
+    # 제재 목록은 반드시 마지막에 뜬다. 테이블을 차례로 뜨는 동안 생긴 차단 · 해제를 가장 늦게 반영해야
+    # 복원 시 "차단 작성자 글은 숨김"을 이 목록 하나로 맞출 수 있다(→ backup-to-sql.py).
+    ("community_bans", "device_id"),
 ]
 
 # 비어 있으면 백업이 잘못된 것으로 보는 테이블. 나머지는 0행도 정상이다
@@ -148,7 +150,8 @@ def main() -> None:
     if empty:
         raise SystemExit(f"::error::비어 있으면 안 되는 테이블이 0행입니다: {', '.join(empty)}")
 
-    manifest = {"counts": counts, "page_size": PAGE, "tables": [t for t, _ in tables]}
+    # version 2: 13개 테이블 전부 · community_bans를 마지막에 뜬 백업. 복원기는 version으로 예전 백업을 구분한다.
+    manifest = {"version": 2, "counts": counts, "page_size": PAGE, "tables": [t for t, _ in tables]}
     with open(os.path.join(outdir, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
 
