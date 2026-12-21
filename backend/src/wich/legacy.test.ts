@@ -16,29 +16,23 @@ const rows = Array.from({ length: 12 }, (_, i) => ({
   lucky_item_ko: "책",
 }));
 function mockDb(current = rows) {
-  const dates: object[] = [];
-  const upsert = vi.fn(async (entry: object) => {
-    dates.push(entry);
-    return { error: null };
-  });
+  const rpc = vi.fn(async (_name: string, { p_date }: { p_date: string }) => ({
+    data: { result: p_date === date ? "verified" : "scheduled", count: 12 },
+    error: null,
+  }));
   const tables: Record<string, object[]> = {
-    legacy_wich_dates: dates,
+    legacy_wich_dates: [],
     daily_horoscope_sources: [],
     horoscopes: [],
     resolved_horoscopes_v2: current,
-    resolved_horoscopes: current.map((r) => ({
-      ...r,
-      source: "gogo",
-      advice_ko: r.advice_ko + "\n\n※ 오늘은 임시로 WICH 운세가 제공됩니다.",
-    })),
   };
   const db = {
     from: (table: string) => ({
       select: () => ({ eq: async () => ({ data: tables[table] }) }),
-      upsert,
     }),
+    rpc,
   } as unknown as SupabaseClient;
-  return { db, upsert, tables };
+  return { db, rpc, tables };
 }
 beforeEach(() => {
   vi.resetAllMocks();
@@ -53,28 +47,27 @@ it("only accepts today/tomorrow in KST and rejects mistyped flags", () => {
   ])
     expect(() => options(args, now)).toThrow();
 });
-it("verifies identical rows and activates exactly once", async () => {
-  const { db, upsert, tables } = mockDb();
+it("uses one atomic RPC and surfaces verification failure", async () => {
+  const { db, rpc } = mockDb();
   expect(await legacy(db, opts)).toMatchObject({
     result: "verified",
     count: 12,
   });
-  await legacy(db, opts);
-  expect(upsert).toHaveBeenCalledOnce();
+  expect(rpc).toHaveBeenCalledWith("activate_legacy_wich", { p_date: date });
   expect(collectWich).not.toHaveBeenCalled();
-  tables.resolved_horoscopes.pop();
+  rpc.mockRejectedValueOnce(Error("verification"));
   await expect(legacy(db, opts)).rejects.toThrow("verification");
 });
 it("schedules without exposing tomorrow's rows", async () => {
-  const { db, upsert } = mockDb([]);
+  const { db, rpc } = mockDb([]);
   const tomorrow = options(["--date", "2026-12-27"], now);
   vi.mocked(storedWich).mockResolvedValueOnce(null);
   vi.mocked(collectWich).mockResolvedValueOnce("saved");
   expect(await legacy(db, tomorrow)).toMatchObject({ result: "scheduled" });
-  expect(upsert).toHaveBeenCalledOnce();
+  expect(rpc).toHaveBeenCalledOnce();
 });
 it("does not write on dry runs, status checks or normal broadcasts", async () => {
-  const { db, upsert, tables } = mockDb();
+  const { db, rpc, tables } = mockDb();
   vi.mocked(storedWich).mockResolvedValueOnce(null);
   vi.mocked(collectWich).mockResolvedValueOnce("dry_run");
   await legacy(db, { ...opts, dry: true });
@@ -82,6 +75,6 @@ it("does not write on dry runs, status checks or normal broadcasts", async () =>
   await legacy(db, { ...opts, status: true });
   tables.resolved_horoscopes_v2 = [{ source: "gogo" }];
   await legacy(db, opts);
-  expect(upsert).not.toHaveBeenCalled();
+  expect(rpc).not.toHaveBeenCalled();
   expect(collectWich).toHaveBeenCalledOnce();
 });

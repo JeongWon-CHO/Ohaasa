@@ -47,4 +47,6 @@ CI가 대신 실행하지 않는다. `supabase db push` 또는 대시보드 SQL 
 - 운영 순서는 DB(V2 뷰와 별도 호환 마이그레이션) → 양 앱 새 출처 지원 → Edge Function → AWS 수집기·발송기다. 구버전 앱은 낯선 출처에 undefined를 표시하고 영속 캐시 저장을 건너뛰므로 호환성과 번역·배포 허락을 확인한 뒤 수집을 활성화한다. 발송 도중에는 전환하지 않는다.
 
 - horoscope_sources에서 표시 이름·표시 방식·점수·행운 항목·목록 순서를 관리한다. resolved_horoscopes_v2와 broadcast_horoscopes_v2는 source_config를 포함한다. 신규 방송사는 수집 및 SQL 후보·우선순위도 추가해야 한다.
-- 20261221000000_legacy_wich.sql은 기존 뷰를 resolved_horoscopes_v1_base로 보존한다. 등록일만 V2 결과를 기존 컬럼으로 투영하고 WICH를 gogo로 변환한다. 나머지는 기존 정책 그대로다. 종료 시 별도 마이그레이션에서 래퍼 뷰 제거 후 원래 이름을 복구하고 legacy_wich_dates를 제거한다.
+- 20261221000000_legacy_wich.sql은 기존 뷰를 resolved_horoscopes_v1_base로 보존한다. 등록일만 V2 결과를 기존 컬럼으로 투영하고 WICH를 gogo로 변환한다. 나머지는 기존 정책 그대로다. 종료 시 별도 마이그레이션에서 activate_legacy_wich 함수와 래퍼 뷰 제거 후 원래 이름을 복구하고 legacy_wich_dates를 제거한다.
+- protect_pinned_horoscope 트리거는 고정된 날짜·출처의 기존 행에 대한 UPDATE, upsert의 UPDATE, DELETE를 건너뛴다. 다른 출처와 미고정 날짜는 계속 수집한다. 고정 이후 수동 변경도 같은 제한을 받는다. 출처 고정과 변경, 호환 등록은 날짜별 트랜잭션 잠금을 공유한다.
+- service_role 전용 activate_legacy_wich는 KST 오늘·내일만 허용한다. 오늘은 V1과 V2의 12개 별자리·순위·번역·안내 문구를 확인한다. 내일은 원본 12건과 양쪽 뷰 비공개를 확인한다.

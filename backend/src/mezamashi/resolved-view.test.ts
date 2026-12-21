@@ -233,9 +233,7 @@ it("locks the first ready source across slots, never on incomplete data", async 
   const day = "2026-12-19";
   const pin = () =>
     db.query("select * from public.pin_daily_horoscope($1)", [day]);
-  await db.exec(`insert into public.wich_horoscopes(date,zodiac_sign,zodiac_name,rank,advice,advice_ko,lucky_color,lucky_color_ko,lucky_item,lucky_item_ko,love_score,work_score,money_score)
-    select '${day}',sign,sign,i,'original','번역','白','흰색','本','책',3,4,5
-    from unnest(array['${signs.join("','")}']) with ordinality as a(sign,i)`);
+  await insertWich(day);
   await expect(
     db.exec("update public.wich_horoscopes set love_score=6"),
   ).rejects.toThrow();
@@ -258,6 +256,9 @@ it("locks the first ready source across slots, never on incomplete data", async 
   expect((await pin()).rows).toHaveLength(12);
   await db.exec("insert into public.legacy_wich_dates values ('2026-12-19')");
   expect(await selected(day)).toHaveLength(12);
+  await db.exec(
+    "update public.wich_horoscopes set advice_ko='변경' where rank=1",
+  );
   await db.exec("reset role; delete from public.horoscopes");
   await insert("gogo", day);
   expect((await selected(day, true))[0]).toMatchObject({
@@ -303,10 +304,8 @@ it("V2 평일에는 메자마시 대체 후 오하아사 우선, V1은 기존 �
 });
 
 it("hides tomorrow's scheduled WICH from public views, even with a legacy registration", async () => {
-  await db.exec(`insert into public.wich_horoscopes(date,zodiac_sign,zodiac_name,rank,advice,advice_ko,lucky_color,lucky_color_ko,lucky_item,lucky_item_ko,love_score,work_score,money_score)
-    select '2099-12-27',sign,sign,i,'original','번역','白','흰색','本','책',3,4,5
-    from unnest(array['${signs.join("','")}']) with ordinality as a(sign,i);
-    insert into public.legacy_wich_dates values ('2099-12-27');
+  await insertWich("2099-12-27");
+  await db.exec(`insert into public.legacy_wich_dates values ('2099-12-27');
     set role anon`);
   for (const view of [
     "wich_horoscopes",
@@ -321,4 +320,113 @@ it("hides tomorrow's scheduled WICH from public views, even with a legacy regist
   await expect(
     db.exec("update public.horoscope_sources set score_max=3"),
   ).rejects.toThrow();
+});
+
+it.each(["ohaasa", "gogo", "mezamashi", "wich"] as const)(
+  "preserves pinned %s rows across recollection and deletion",
+  async (source) => {
+    const day = source === "ohaasa" ? "2026-12-21" : "2026-12-19";
+    const table =
+      source === "wich" || source === "mezamashi"
+        ? source + "_horoscopes"
+        : "horoscopes";
+    if (source === "wich") await insertWich(day);
+    else await insert(source, day);
+    await db.exec(`update ${table} set advice_ko='확정 전' where rank=1`);
+    const pin = () =>
+      db.query(
+        "select source,advice_ko from pin_daily_horoscope($1) order by rank",
+        [day],
+      );
+    const first = (await pin()).rows;
+    expect(first).toHaveLength(12);
+    expect(first[0]).toMatchObject({ source, advice_ko: "확정 전" });
+    await db.exec(`insert into ${table} select * from ${table}
+      on conflict(date,zodiac_sign) do update set advice_ko='변경됨';
+      delete from ${table} where rank=2`);
+    if (source !== "wich")
+      await db.exec(`update ${table} set advice_ko=null where rank=1`);
+    expect((await pin()).rows).toEqual(first);
+    expect(await selected(day, true)).toHaveLength(12);
+  },
+);
+
+async function insertWich(day: string) {
+  await db.query(
+    `insert into public.wich_horoscopes(date,zodiac_sign,zodiac_name,rank,advice,advice_ko,lucky_color,lucky_color_ko,lucky_item,lucky_item_ko,love_score,work_score,money_score)
+    select $1::date,sign,sign,i,'original','번역','白','흰색','本','책',3,4,5
+    from unnest($2::text[]) with ordinality as a(sign,i)`,
+    [day, signs],
+  );
+}
+
+const activate = (date: string) =>
+  db.query("select public.activate_legacy_wich($1) as result", [date]);
+async function kstDay(offset = 0) {
+  return (
+    await db.query<{ day: string }>(
+      "select ((now() at time zone 'Asia/Seoul')::date + $1::int)::text as day",
+      [offset],
+    )
+  ).rows[0].day;
+}
+
+it("activates once, verifies both views, and never pins or exposes tomorrow", async () => {
+  const today = await kstDay(),
+    tomorrow = await kstDay(1);
+  await insertWich(today);
+  await insertWich(tomorrow);
+  await db.exec("set role anon");
+  await expect(activate(today)).rejects.toThrow();
+  await db.exec("reset role; set role service_role");
+  await expect(activate(await kstDay(-1))).rejects.toThrow();
+  for (const day of [today, today, tomorrow]) {
+    expect((await activate(day)).rows[0]).toMatchObject({
+      result: { result: day === today ? "verified" : "scheduled", count: 12 },
+    });
+  }
+  expect((await db.query("select * from legacy_wich_dates")).rows).toHaveLength(
+    2,
+  );
+  expect(
+    (await db.query("select * from daily_horoscope_sources")).rows,
+  ).toHaveLength(0);
+  expect(await selected(tomorrow)).toHaveLength(0);
+});
+it("rolls back only a new registration if V1 verification fails", async () => {
+  const today = await kstDay();
+  await insertWich(today);
+  await db.exec(
+    "alter view resolved_horoscopes rename to original_v1; create view resolved_horoscopes as select * from original_v1 where rank < 12",
+  );
+  try {
+    await expect(activate(today)).rejects.toThrow(/verification/);
+    expect(
+      (await db.query("select * from legacy_wich_dates")).rows,
+    ).toHaveLength(0);
+    await db.query("insert into legacy_wich_dates(date) values ($1)", [today]);
+    await expect(activate(today)).rejects.toThrow(/verification/);
+    expect(
+      (await db.query("select * from legacy_wich_dates")).rows,
+    ).toHaveLength(1);
+  } finally {
+    await db.exec(
+      "drop view resolved_horoscopes; alter view original_v1 rename to resolved_horoscopes",
+    );
+  }
+});
+it("does not activate incomplete WICH or replace a normal selection", async () => {
+  const day = await kstDay();
+  await expect(activate(day)).rejects.toThrow(/incomplete/);
+  await insertWich(day);
+  await insert(
+    [0, 6].includes(new Date(day).getUTCDay()) ? "gogo" : "ohaasa",
+    day,
+  );
+  expect((await activate(day)).rows[0]).toMatchObject({
+    result: { result: "normal source available" },
+  });
+  expect((await db.query("select * from legacy_wich_dates")).rows).toHaveLength(
+    0,
+  );
 });

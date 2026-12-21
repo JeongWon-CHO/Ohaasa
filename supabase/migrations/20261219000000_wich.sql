@@ -144,10 +144,40 @@ where cfg.show_in_picker and b.date <= (now() at time zone 'Asia/Tokyo')::date;
 revoke all on public.resolved_horoscopes_v2, public.broadcast_horoscopes_v2 from public, anon, authenticated, service_role;
 grant select on public.resolved_horoscopes_v2, public.broadcast_horoscopes_v2 to anon, authenticated, service_role;
 
+-- Serialize first dispatch and changes to existing candidates for the same day.
+-- A pinned batch already has all 12 PKs. ON CONFLICT UPDATE also fires this guard.
+create function public.protect_pinned_horoscope() returns trigger
+language plpgsql security invoker set search_path = '' as $$
+declare
+  old_source text;
+begin
+  if tg_table_name = 'horoscopes' then
+    old_source := old.source::text;
+  else
+    old_source := tg_argv[0];
+  end if;
+  perform pg_catalog.pg_advisory_xact_lock(20261219, old.date - date '2000-01-01');
+  if exists (select 1 from public.daily_horoscope_sources
+             where date = old.date and source = old_source) then
+    return null;
+  end if;
+  if tg_op = 'DELETE' then return old; end if;
+  return new;
+end;
+$$;
+revoke all on function public.protect_pinned_horoscope() from public, anon, authenticated;
+create trigger protect_pinned before update or delete on public.horoscopes
+  for each row execute function public.protect_pinned_horoscope();
+create trigger protect_pinned before update or delete on public.mezamashi_horoscopes
+  for each row execute function public.protect_pinned_horoscope('mezamashi');
+create trigger protect_pinned before update or delete on public.wich_horoscopes
+  for each row execute function public.protect_pinned_horoscope('wich');
+
 create function public.pin_daily_horoscope(p_date date)
 returns setof public.resolved_horoscopes_v2
 language plpgsql volatile security invoker set search_path = '' as $$
 begin
+  perform pg_catalog.pg_advisory_xact_lock(20261219, p_date - date '2000-01-01');
   insert into public.daily_horoscope_sources(date,source)
     select date,source from public.resolved_horoscopes_v2
     where date=p_date and nullif(btrim(advice_ko),'') is not null

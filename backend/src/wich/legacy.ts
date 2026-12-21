@@ -40,13 +40,11 @@ export async function legacy(
     return data as unknown as Array<{
       source: string;
       rank: number;
-      zodiac_sign: string;
-      advice_ko: string;
+      advice_ko: string | null;
     }>;
   }
-  const v1 = "resolved_horoscopes",
-    v2 = "resolved_horoscopes_v2";
-  const columns = "source,rank,zodiac_sign,advice_ko";
+  const v2 = "resolved_horoscopes_v2";
+  const columns = "source,rank,advice_ko";
   const active = (await read("legacy_wich_dates", "date")).length > 0;
   const pinned = (await read("daily_horoscope_sources", "source"))[0]?.source;
   const selected = (await read(v2, columns))[0]?.source;
@@ -72,58 +70,20 @@ export async function legacy(
     )
       return { date, active, result: "primary already stored" };
   }
-  let stored = await storedWich(db, date);
-  if (!stored) {
-    const result = await collectWich(db, date, dry);
-    if (result === "stale") throw Error("Target date not published");
-    if (!dry) stored = await storedWich(db, date);
-  }
+  const stored = await storedWich(db, date);
+  if (!stored && (await collectWich(db, date, dry)) === "stale")
+    throw Error("Target date not published");
   if (dry)
     return {
       date,
       active,
       result: stored ? "cached" : "parsed, translation required",
     };
-  if (!stored) throw Error("Incomplete WICH rows");
-  if (!active) {
-    const { error } = await db
-      .from("legacy_wich_dates")
-      .upsert({ date }, { onConflict: "date", ignoreDuplicates: true });
-    if (error) throw Error("Activation failed");
-  }
-  if (!(await read("legacy_wich_dates", "date")).length)
-    throw Error("Activation missing");
-  const current = await read(v2, columns);
-  const legacyRows = await read(v1, columns);
-  if (future && !current.length && !legacyRows.length)
-    return { date, result: "scheduled", count: stored.length };
-  if (
-    current.length !== 12 ||
-    legacyRows.length !== 12 ||
-    current.some((row) => {
-      const other = legacyRows.find((r) => r.zodiac_sign === row.zodiac_sign);
-      const wich = row.source === "wich";
-      const original = stored.find((r) => r.zodiac_sign === row.zodiac_sign);
-      return (
-        !other ||
-        other.rank !== row.rank ||
-        other.source !== (wich ? "gogo" : row.source) ||
-        (wich &&
-          (original?.rank !== row.rank ||
-            original.advice_ko !== row.advice_ko)) ||
-        other.advice_ko !==
-          row.advice_ko +
-            (wich ? "\n\n※ 오늘은 임시로 WICH 운세가 제공됩니다." : "")
-      );
-    })
-  )
-    throw Error("V1/V2 verification failed, check --status");
-  return {
-    date,
-    result: "verified",
-    source: current[0].source,
-    count: current.length,
-  };
+  const { data, error } = await db.rpc("activate_legacy_wich", {
+    p_date: date,
+  });
+  if (error || !data) throw Error("Activation not confirmed, check --status");
+  return { date, ...data };
 }
 
 if (require.main === module) {
