@@ -26,7 +26,12 @@ const dumper = fileURLToPath(new URL('../../.github/scripts/backup-tables.py', i
 const converter = fileURLToPath(new URL('../../.github/scripts/backup-to-sql.py', import.meta.url));
 
 // backup-tables.py와 같은 테이블. 비교용 정렬은 PK.
+const WICH = ['horoscope_sources', 'wich_horoscopes', 'daily_horoscope_sources', 'legacy_wich_dates'];
 const TABLES = [
+  ['horoscope_sources', 'source'],
+  ['wich_horoscopes', 'date, zodiac_sign'],
+  ['daily_horoscope_sources', 'date'],
+  ['legacy_wich_dates', 'date'],
   ['horoscopes', 'id'],
   ['user_devices', 'id'],
   ['notification_log', 'notification_type, date, scheduled_time'],
@@ -88,6 +93,11 @@ async function seed(db) {
       from generate_series(0, 100) d
      cross join unnest(array['aries','taurus','gemini','cancer','leo','virgo','libra','scorpio',
                              'sagittarius','capricorn','aquarius','pisces']) with ordinality z(sign, rank);
+    insert into wich_horoscopes(date,zodiac_sign,zodiac_name,rank,advice,advice_ko,lucky_color,lucky_color_ko,lucky_item,lucky_item_ko,love_score,work_score,money_score)
+    select '2026-12-20',zodiac_sign,zodiac_name,rank,advice,advice_ko,'白','흰색','本','책',3,4,5
+    from horoscopes where date='2026-01-01';
+    insert into daily_horoscope_sources(date,source) values ('2026-12-20','wich');
+    insert into legacy_wich_dates(date) values ('2026-12-20');
     insert into gogo_horoscopes (date, zodiac_sign, zodiac_name, rank, advice, lucky_color, lucky_item,
                                  money_score, love_score, work_score, health_score)
       values ('2026-12-13', 'leo', 'しし座', 1, '最高', '赤', '傘', 5, 4, 3, 2);
@@ -256,7 +266,7 @@ test('seed는 트리거 경로를 실제로 타고, 실제 백업 스크립트�
     assert.deepEqual(new Set(before.community_moderation_events.map((e) => e.status)), new Set(['dismissed', 'removed', 'pending']));
     const manifest = JSON.parse(await readFile(join(backupDir, 'manifest.json'), 'utf8'));
     assert.equal(manifest.counts.horoscopes, 1212);
-    assert.equal(manifest.version, 2);
+    assert.equal(manifest.version, 3);
     assert.equal(manifest.tables.at(-1), 'community_bans', '차단 목록은 마지막에 뜬다');
     for (const [table] of TABLES) assert.equal(manifest.counts[table], before[table].length, table);
   });
@@ -371,12 +381,15 @@ test('불완전한 백업 · 재사용한 출력 폴더는 SQL을 만들기 전�
     await rm(join(missingTable, 'horoscopes.jsonl'));
     rejects(missingTable, join(dir, 'out-d'), /필수 테이블이 백업에 없습니다: horoscopes/);
 
-    // version 2 백업에서 운영 테이블 하나만 빠졌다 — 예전 백업으로 둔갑시키지 않는다.
+    // version 3 백업에서 운영 테이블 하나만 빠졌다 — 예전 백업으로 둔갑시키지 않는다.
     const dropTables = async (name, drop, { keepVersion }) => {
       const d = join(dir, name);
       execFileSync('cp', ['-R', backupDir, d]);
       const m = JSON.parse(await readFile(join(d, 'manifest.json'), 'utf8'));
-      if (!keepVersion) delete m.version;
+      if (!keepVersion) {
+        delete m.version;
+        drop.push(...WICH);
+      }
       for (const t of drop) {
         m.tables = m.tables.filter((x) => x !== t);
         delete m.counts[t];
@@ -385,7 +398,8 @@ test('불완전한 백업 · 재사용한 출력 폴더는 SQL을 만들기 전�
       await writeFile(join(d, 'manifest.json'), JSON.stringify(m));
       return d;
     };
-    rejects(await dropTables('v2-missing', ['community_bans'], { keepVersion: true }), join(dir, 'out-v2'), /필수 테이블이 백업에 없습니다: community_bans/);
+    rejects(await dropTables('broken-v3', ['wich_horoscopes'], { keepVersion: true }), join(dir, 'bad-v3'), /필수 테이블이 백업에 없습니다: wich_horoscopes/);
+    rejects(await dropTables('v3-missing', ['community_bans'], { keepVersion: true }), join(dir, 'out-v3'), /필수 테이블이 백업에 없습니다: community_bans/);
     // version 없는 예전 백업이라도 네 테이블 중 일부만 없으면 거절한다.
     rejects(await dropTables('legacy-partial', ['community_bans', 'gogo_horoscopes'], { keepVersion: false }), join(dir, 'out-lp'), /불완전한 백업입니다/);
     // version 없는 예전 백업에서 네 테이블이 한꺼번에 없으면 통과한다.
@@ -789,4 +803,60 @@ test('덤프 도중 앞쪽에 행이 들어와 페이지 경계 행이 두 번 �
       await rm(dir, { recursive: true, force: true });
     }
   }
+});
+
+test('WICH 설정은 missing에서 유지하고 overwrite에서 복구하며 고정된 운세를 보호한다', async () => {
+  await withBackup(async ({ source, dir }) => {
+    await source.exec("update horoscope_sources set enabled=true where source='wich'");
+    const backup = await dump(source, join(dir, 'enabled'));
+    const target = await freshDb();
+    try {
+      const enabled = async () => (await target.query("select enabled from horoscope_sources where source='wich'")).rows[0].enabled;
+      await apply(target, convert(backup));
+      assert.equal(await enabled(), false);
+      await apply(target, convert(backup, WICH, 'overwrite'));
+      assert.equal(await enabled(), true);
+      await apply(target, convert(backup, WICH));
+      await target.exec("delete from wich_horoscopes");
+      for (const [view, label] of [['resolved_horoscopes_v2', 'wich'], ['resolved_horoscopes', 'gogo']]) {
+        const rows = (await target.query(`select source from ${view} where date='2026-12-20'`)).rows;
+        assert.deepEqual(rows, Array(12).fill({ source: label }));
+      }
+    } finally {
+      await target.close();
+    }
+  });
+});
+
+test('WICH 스키마 일부 누락은 실패하고 배포 전에는 기존 13개를 v2로 백업한다', async () => {
+  await withBackup(async ({ source, dir }) => {
+    await source.exec('alter table legacy_wich_dates rename to hidden_dates');
+    await assert.rejects(dump(source, join(dir, 'partial')), /WICH 스키마 일부 누락/);
+    for (const table of WICH.slice(0, 3)) await source.exec(`alter table ${table} rename to hidden_${table}`);
+    const old = await dump(source, join(dir, 'old'));
+    const manifest = JSON.parse(await readFile(join(old, 'manifest.json'), 'utf8'));
+    assert.equal(manifest.version, 2);
+    assert.equal(manifest.tables.length, 13);
+    const target = await freshDb();
+    try {
+      assertVerified(await apply(target, convert(old)));
+    } finally {
+      await target.close();
+    }
+  });
+});
+
+test('WICH 순위 충돌은 missing에서 건너뛰고 overwrite에서 순위 교환까지 복구한다', async () => {
+  await withBackup(async ({ source, before, backupDir }) => {
+    await source.exec(`delete from daily_horoscope_sources;
+      delete from wich_horoscopes where rank=2;
+      update wich_horoscopes set rank=2 where rank=1;`);
+    await apply(source, convert(backupDir, ['wich_horoscopes']));
+    assert.deepEqual(await summary(source).then(r => r.wich_horoscopes), { backup: 12, written: 0 });
+    const second = before.wich_horoscopes.find(row => row.rank === 2);
+    await source.query('insert into wich_horoscopes select * from jsonb_populate_record(null::wich_horoscopes, $1::jsonb)',
+      [JSON.stringify({ ...second, rank: 1 })]);
+    await apply(source, convert(backupDir, ['wich_horoscopes'], 'overwrite'));
+    assert.deepEqual((await snapshot(source)).wich_horoscopes, before.wich_horoscopes);
+  });
 });

@@ -23,6 +23,14 @@ PAGE = 500
 
 # (테이블, 정렬키). 정렬 없는 OFFSET은 페이지 간 행 순서를 보장하지 않아
 # 중복·누락이 난다. 합성 PK인 테이블은 두 컬럼을 모두 준다.
+WICH_TABLES = [
+    ("horoscope_sources", "source"),
+    # 원본 저장 후 생기는 고정·호환 기록을 먼저 떠서 원본이 빠질 가능성을 줄인다.
+    ("daily_horoscope_sources", "date"),
+    ("legacy_wich_dates", "date"),
+    ("wich_horoscopes", "date,zodiac_sign"),
+]
+
 BASE_TABLES = [
     ("horoscopes", "id"),
     ("user_devices", "id"),
@@ -83,7 +91,7 @@ def _error_code(raw: bytes) -> str:
     return str(code) if code else "unknown"
 
 
-def fetch_table_columns(base: str, key: str, table: str) -> set[str]:
+def fetch_schema(base: str, key: str) -> dict:
     """PostgREST OpenAPI에서 값이 아닌 컬럼 이름만 읽는다."""
     req = urllib.request.Request(f"{base}/rest/v1/")
     req.add_header("apikey", key)
@@ -95,10 +103,7 @@ def fetch_table_columns(base: str, key: str, table: str) -> set[str]:
     except Exception as e:  # noqa: BLE001 - 사전 스키마 확인 실패도 백업 실패다
         raise SystemExit(f"::error::PostgREST 스키마 조회 실패 ({type(e).__name__})")
 
-    properties = document.get("definitions", {}).get(table, {}).get("properties", {})
-    if not properties:
-        raise SystemExit(f"::error::{table} 스키마를 PostgREST에서 찾지 못했습니다.")
-    return set(properties)
+    return document.get("definitions", {})
 
 
 def dump_table(base: str, key: str, table: str, order: str, outdir: str) -> int:
@@ -128,13 +133,23 @@ def main() -> None:
     os.makedirs(outdir, exist_ok=True)
     counts = {}
 
-    notification_columns = fetch_table_columns(base, key, "notification_log")
+    schema = fetch_schema(base, key)
+    notification_columns = set(schema.get("notification_log", {}).get("properties", {}))
+    if not notification_columns:
+        raise SystemExit("::error::notification_log 스키마가 없습니다.")
+    required = {name for name, _ in WICH_TABLES}
+    available = required.intersection(schema)
+    if available and available != required:
+        raise SystemExit(f"::error::WICH 스키마 일부 누락: {sorted(required - available)}")
+    if not available:
+        print("::warning::WICH 테이블 4개가 보이지 않아 v2 백업을 생성합니다.")
     notification_order = (
         "date,notification_type,scheduled_time"
         if {"notification_type", "scheduled_time"}.issubset(notification_columns)
         else "date"
     )
     tables = [
+        *(WICH_TABLES if available else []),
         BASE_TABLES[0],
         BASE_TABLES[1],
         ("notification_log", notification_order),
@@ -146,12 +161,12 @@ def main() -> None:
         counts[table] = n
         print(f"  {table:<32} {n:>6} rows")
 
-    empty = sorted(t for t in MUST_HAVE_ROWS if counts.get(t, 0) == 0)
+    required_rows = MUST_HAVE_ROWS | ({"horoscope_sources"} if available else set())
+    empty = sorted(t for t in required_rows if counts.get(t, 0) == 0)
     if empty:
         raise SystemExit(f"::error::비어 있으면 안 되는 테이블이 0행입니다: {', '.join(empty)}")
 
-    # version 2: 13개 테이블 전부 · community_bans를 마지막에 뜬 백업. 복원기는 version으로 예전 백업을 구분한다.
-    manifest = {"version": 2, "counts": counts, "page_size": PAGE, "tables": [t for t, _ in tables]}
+    manifest = {"version": 3 if available else 2, "counts": counts, "page_size": PAGE, "tables": [t for t, _ in tables]}
     with open(os.path.join(outdir, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
 
