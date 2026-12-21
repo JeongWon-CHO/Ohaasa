@@ -45,6 +45,6 @@
 
 ## 이미지 저장 · SNS 공유
 
-- 구현: `packages/shared/src/hooks/useShareHoroscope.ts`. `expo-media-library/legacy`를 **동적 import**, 캡처는 width 1080으로 리사이즈.
+- 구현: `packages/shared/src/hooks/useShareHoroscope.ts`. `expo-media-library/legacy`를 **동적 import**, 캡처는 가로 1080px로 맞춘다. iOS ViewShot은 포인트 단위여서 PixelRatio.get()으로 가로·세로를 나눠 전달하고 Android는 픽셀 그대로 전달한다. 360×640 일반 카드는 1080×1920px, 가변 높이 카드는 원래 비율을 유지한다.
 - 저장: `saveToLibraryAsync()` + `requestPermissionsAsync(true)`(writeOnly). writeOnly면 granular 권한은 런타임에 요청되지 않는다 — 매니페스트에 남으면 스토어 권한 목록엔 노출되므로 위 다이어트가 필요하다.
 - 공유: `captureRef()` → `shareAsync(uri, { mimeType: 'image/png' })`, 추가 권한 불필요.

@@ -1,4 +1,4 @@
-import { HOROSCOPE_SOURCE_LABELS } from '@ohaasa/shared/types/horoscope';
+import { useHoroscopeSources } from '@ohaasa/shared/hooks/useHoroscopeSources';
 import FontAwesome5 from '@expo/vector-icons/FontAwesome5';
 import { router } from 'expo-router';
 import { useState } from 'react';
@@ -82,6 +82,7 @@ export function ReviewDetailSheet({
     void handleDeleteAnswer();
   }
 
+  const { labelFor } = useHoroscopeSources(!!review?.horoscopeSource && !review.sourceLabel);
   const zodiac = review ? ZODIAC_MAP[review.zodiacSign] : null;
 
   return (
@@ -153,7 +154,7 @@ export function ReviewDetailSheet({
                       <View style={styles.chip}>
                         <Text style={styles.chipText}>
                           {review.horoscopeSource
-                            ? `${HOROSCOPE_SOURCE_LABELS[review.horoscopeSource]} `
+                            ? `${review.sourceLabel || labelFor(review.horoscopeSource)} `
                             : '운세 '}
                           {review.horoscopeRank}위
                         </Text>

@@ -1,3 +1,4 @@
+import { sourceLabel, usesMezamashi } from '@ohaasa/shared/lib/horoscopePresentation';
 import { useState } from 'react';
 import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
@@ -5,7 +6,7 @@ import { Feather } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ZODIAC_LIST, ZODIAC_MAP, type ZodiacSign } from '@ohaasa/shared/constants/zodiac';
-import { HOROSCOPE_SOURCE_LABELS, type HoroscopeSource } from '@ohaasa/shared/types/horoscope';
+import { type HoroscopeSource } from '@ohaasa/shared/types/horoscope';
 import { isBroadcastSource } from '@ohaasa/shared/lib/broadcastHoroscopes';
 import { isTodayHoroscope } from '@ohaasa/shared/lib/horoscopeDate';
 import { useBroadcastHoroscopes } from '@ohaasa/shared/hooks/useBroadcastHoroscopes';
@@ -63,7 +64,7 @@ function BroadcastFortune({ source }: { source: HoroscopeSource }) {
         <Pressable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={goBack} style={styles.iconButton}>
           <Feather name="chevron-left" size={22} color={colors.textMid} />
         </Pressable>
-        <Text style={styles.title}>{HOROSCOPE_SOURCE_LABELS[source]}</Text>
+        <Text style={styles.title}>{sourceLabel(horoscopes[0]?.source_config)}</Text>
         <Pressable accessibilityRole="button" accessibilityLabel="운세 이미지 저장" disabled={!horoscope || busy} onPress={saveImage} style={styles.iconButton}>
           {saving ? <ActivityIndicator color={colors.apricotDark} /> : <Feather name="download" size={18} color={colors.apricotDark} />}
         </Pressable>
@@ -84,7 +85,7 @@ function BroadcastFortune({ source }: { source: HoroscopeSource }) {
           <>
             <View style={styles.dateRow}>
               <View style={styles.dateBadge}>
-                <DatePill dateText={formatBroadcastDate(horoscope.date, source)} />
+                <DatePill dateText={formatBroadcastDate(horoscope.date, horoscope.source_config)} />
               </View>
               <Pressable
                 accessibilityRole="button"
@@ -99,10 +100,10 @@ function BroadcastFortune({ source }: { source: HoroscopeSource }) {
               </Pressable>
             </View>
             <ZodiacHeroCircle zodiac={zodiac} rankPillText={`${isTodayHoroscope(horoscope.date) ? '오늘의 운세' : '그날의 운세'} ${horoscope.rank}위`} />
-            {source === 'mezamashi' && horoscope.mezamashi ? (
+            {usesMezamashi(horoscope) && horoscope.mezamashi ? (
               <MezamashiFortune horoscope={horoscope.mezamashi} showHeading={false} />
             ) : null}
-            {source !== 'mezamashi' && (
+            {!usesMezamashi(horoscope) && (
               <>
                 <HoroscopeCard advice={horoscope.advice_ko ?? horoscope.advice} horoscope={horoscope} style={styles.fortune} />
                 <GogoInfoGrid horoscope={horoscope} style={styles.info} />

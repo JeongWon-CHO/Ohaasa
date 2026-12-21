@@ -13,6 +13,7 @@ type Params = {
   date: string | null;
   zodiacSign: ZodiacSign | null;
   horoscopeRank: number | null;
+  sourceLabel?: string;
   horoscopeSource?: HoroscopeSource | null;
 };
 
@@ -31,7 +32,7 @@ const EMPTY_DRAFT: DailyReviewDraft = {
   note: '',
 };
 
-export function useDailyReview({ date, zodiacSign, horoscopeRank, horoscopeSource }: Params): UseDailyReviewResult {
+export function useDailyReview({ date, zodiacSign, horoscopeRank, sourceLabel, horoscopeSource }: Params): UseDailyReviewResult {
   const [form, setForm] = useState<DailyReviewDraft>(EMPTY_DRAFT);
   const [isSaving, setIsSaving] = useState(false);
   const [existingReview, setExistingReview] = useState<DailyReview | null>(null);
@@ -71,6 +72,7 @@ export function useDailyReview({ date, zodiacSign, horoscopeRank, horoscopeSourc
         date,
         zodiacSign,
         horoscopeRank,
+        sourceLabel,
         horoscopeSource,
       });
       setExistingReview(saved);
@@ -78,7 +80,7 @@ export function useDailyReview({ date, zodiacSign, horoscopeRank, horoscopeSourc
     } finally {
       setIsSaving(false);
     }
-  }, [date, zodiacSign, horoscopeRank, horoscopeSource, form]);
+  }, [date, zodiacSign, horoscopeRank, sourceLabel, horoscopeSource, form]);
 
   return { form, setForm, save, isSaving, existingReview, isLoaded };
 }

@@ -35,9 +35,11 @@ function InfoRow({
 
 export function MezamashiFortune({
   horoscope,
+  label = '오늘의 운세',
   showHeading = true,
 }: {
   horoscope: MezamashiHoroscope;
+  label?: string;
   showHeading?: boolean;
 }) {
   const [year, month, day] = horoscope.date.split('-').map(Number);
@@ -56,7 +58,7 @@ export function MezamashiFortune({
         <>
           <View style={styles.date}>
             <DatePill
-              dateText={`${year}년 ${month}월 ${day}일 (${broadcastWeekday}) 메자마시`}
+              dateText={`${year}년 ${month}월 ${day}일 (${broadcastWeekday}) ${label}`}
             />
           </View>
           <ZodiacHeroCircle

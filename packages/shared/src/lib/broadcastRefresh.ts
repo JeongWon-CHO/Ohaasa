@@ -13,7 +13,7 @@ export function isBroadcastFresh(at: number, now = Date.now()): boolean {
 }
 
 // 날짜만 필요한 화면은 오늘 날짜가 확인되면 충분하다.
-// 운세 본문은 주말에 메자마시가 고고별자리로 교체될 수 있다.
+// 발송 출처가 고정되기 전에는 대체 운세가 주 방송으로 교체될 수 있다.
 export function nextBroadcastCheck(
   date: string | null,
   source?: HoroscopeSource,

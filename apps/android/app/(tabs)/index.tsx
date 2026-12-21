@@ -1,3 +1,4 @@
+import { sourceLabel, usesMezamashi } from '@ohaasa/shared/lib/horoscopePresentation';
 // import { BroadcastPicker } from '@/src/components/BroadcastPicker';
 import { MezamashiFortune } from '@/src/components/MezamashiFortune';
 import { isTodayHoroscope } from '@ohaasa/shared/lib/horoscopeDate';
@@ -200,8 +201,9 @@ export default function TodayScreen() {
             <ZodiacHeroCircle zodiac={zodiac} rankPillText={rankPillText} />
 
             {/* Fortune card */}
-            {horoscope.source === 'mezamashi' && horoscope.mezamashi ? (
+            {usesMezamashi(horoscope) && horoscope.mezamashi ? (
               <MezamashiFortune
+                label={sourceLabel(horoscope.source_config)}
                 horoscope={horoscope.mezamashi}
                 showHeading={false}
               />

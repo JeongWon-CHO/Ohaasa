@@ -22,7 +22,7 @@ export async function resolveLatestDate(): Promise<string | null> {
 
 async function fetchLatestDate(): Promise<string | null> {
   const { data, error } = await supabase
-    .from("resolved_horoscopes")
+    .from("resolved_horoscopes_v2")
     .select("date")
     .order("date", { ascending: false })
     .limit(1)

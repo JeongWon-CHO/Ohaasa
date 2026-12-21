@@ -1,17 +1,15 @@
+import { LAST_BROADCAST, readLastBroadcast } from "../lib/lastBroadcast";
+import { sourceLabel } from "../lib/horoscopePresentation";
+import { completeBroadcast } from "../lib/broadcastHoroscopes";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useCallback, useState } from "react";
 import { useFocusEffect } from "expo-router";
 import { AppState } from "react-native";
 
-import { ZODIAC_LIST } from "../constants/zodiac";
 import { cachedLatestDate, resolveLatestDate } from "../lib/latestBroadcast";
 import { nextBroadcastCheck, isBroadcastFresh } from "../lib/broadcastRefresh";
 import { supabase } from "../lib/supabase";
-import {
-  HOROSCOPE_SOURCE_LABELS,
-  type Horoscope,
-  type HoroscopeSource,
-} from "../types/horoscope";
+import type { SourceConfig, Horoscope } from "../types/horoscope";
 
 export interface AllHoroscopesState {
   horoscopes: Horoscope[];
@@ -23,37 +21,16 @@ export interface AllHoroscopesState {
 
 export function formatBroadcastDate(
   dateStr: string,
-  source: HoroscopeSource,
+  config?: SourceConfig | null,
 ): string {
   const [year, month, day] = dateStr.split("-").map(Number);
   const weekdays = ["일", "월", "화", "수", "목", "금", "토"];
   const dow = weekdays[new Date(year, month - 1, day).getDay()];
-  const label = HOROSCOPE_SOURCE_LABELS[source];
+  const label = sourceLabel(config);
   return `${year}년 ${month}월 ${day}일 (${dow}) ${label}`;
 }
 
 let lastSaved: Horoscope[] | undefined;
-const LAST_BROADCAST = "ohaasa:last-broadcast:v1";
-
-function completeBroadcast(rows: Horoscope[]): boolean {
-  return Array.isArray(rows) && rows.length === 12 &&
-    rows.every(row => row && /^\d{4}-\d{2}-\d{2}$/.test(row.date) &&
-      row.date === rows[0].date && row.source === rows[0].source &&
-      Object.prototype.hasOwnProperty.call(HOROSCOPE_SOURCE_LABELS, row.source) &&
-      ZODIAC_LIST.some(zodiac => zodiac.sign === row.zodiac_sign) && typeof row.advice === "string" &&
-      Number.isInteger(row.rank) && row.rank >= 1 && row.rank <= 12) &&
-    new Set(rows.map(row => row.zodiac_sign)).size === 12;
-}
-
-async function readLastBroadcast(): Promise<Horoscope[] | null> {
-  try {
-    const raw = await AsyncStorage.getItem(LAST_BROADCAST);
-    const rows = raw && JSON.parse(raw);
-    return completeBroadcast(rows) ? rows : null;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * 명시 컬럼. `select('*')`는 앱이 안 읽는 `id`·`created_at`까지 12행 분량을 끌고 온다.
@@ -67,6 +44,8 @@ const HOROSCOPE_COLUMNS = [
   "advice",
   "advice_ko",
   "source",
+  "source_config",
+  "source_pinned",
   "mezamashi",
   "lucky_place",
   "lucky_place_ko",
@@ -103,7 +82,7 @@ async function fetchRows(date: string): Promise<Horoscope[]> {
 
   const promise = (async () => {
     const { data, error } = await supabase
-      .from("resolved_horoscopes")
+      .from("resolved_horoscopes_v2")
       .select(HOROSCOPE_COLUMNS)
       .eq("date", date)
       .order("rank", { ascending: true });
@@ -112,6 +91,7 @@ async function fetchRows(date: string): Promise<Horoscope[]> {
 
     const rows = (data ?? []) as unknown as Horoscope[];
     // 빈 결과는 캐시하지 않는다 — 크론이 늦은 날 "그날은 운세가 없다"가 세션 내내 눌러앉는다.
+    if (rows.length && !completeBroadcast(rows)) throw Error("Incomplete broadcast");
     if (rows.length > 0) rowCache.set(date, { rows, at: Date.now() });
     return rows;
   })().finally(() => {
@@ -139,7 +119,7 @@ function loadedState(date: string, rows: Horoscope[]): AllHoroscopesState {
   return {
     horoscopes: rows,
     broadcastDate: rows.length
-      ? formatBroadcastDate(date, rows[0].source)
+      ? formatBroadcastDate(date, rows[0].source_config)
       : null,
     loading: false,
     error: null,
@@ -176,7 +156,7 @@ export function useAllHoroscopes(
 
       // 저장된 최신 방송은 날짜를 직접 선택한 화면에 사용하지 않는다.
       const hit = cacheHit(targetDate);
-      const fallback = hit || targetDate ? null : readLastBroadcast();
+      const fallback = hit || targetDate ? null : readLastBroadcast(key => AsyncStorage.getItem(key));
       let settled = false;
       let pending = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -221,7 +201,7 @@ export function useAllHoroscopes(
           if (isMounted && !targetDate) {
             timer = setTimeout(() => {
               if (AppState.currentState === "active") void load();
-            }, nextBroadcastCheck(broadcast?.date ?? null, broadcast?.source));
+            }, nextBroadcastCheck(broadcast?.date ?? null, broadcast?.source_pinned ? undefined : broadcast?.source));
           }
         }
       }

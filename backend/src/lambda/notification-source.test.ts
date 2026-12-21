@@ -26,25 +26,34 @@ function setup(
     zodiac_sign: string;
     advice_ko: string | null;
     source: string;
+    source_pinned?: boolean;
   }>,
   claimed = true,
+  finishFails = false,
 ) {
   const tables: string[] = [];
-  const rpc = vi.fn(async (name: string) => ({
-    data:
-      name === "claim_notification_batch"
-        ? claimed
-        : name === "claim_daily_horoscope_devices"
-          ? [
-              {
-                device_id: "test-device",
-                push_token: "ExpoPushToken[test]",
-                zodiac_sign: "aries",
-              },
-            ]
-          : null,
-    error: null,
-  }));
+  const rpc = vi.fn((name: string) =>
+    name === "pin_daily_horoscope"
+      ? { select: async () => ({ data: rows, error: null }) }
+      : {
+          data:
+            name === "claim_notification_batch"
+              ? claimed
+              : name === "claim_daily_horoscope_devices"
+                ? [
+                    {
+                      device_id: "test-device",
+                      push_token: "ExpoPushToken[test]",
+                      zodiac_sign: "aries",
+                    },
+                  ]
+                : null,
+          error:
+            finishFails && name === "finish_notification_batch"
+              ? { message: "write failed" }
+              : null,
+        },
+  );
   const db = {
     rpc,
     from(name: string) {
@@ -57,7 +66,7 @@ function setup(
         in: () => chain,
         then: (resolve: (value: unknown) => unknown) =>
           resolve({
-            data: name === "resolved_horoscopes" ? rows : [],
+            data: name === "resolved_horoscopes_v2" ? rows : [],
             count: 1,
             error: null,
           }),
@@ -112,13 +121,14 @@ const rows = Array.from({ length: 12 }, (_, i) => ({
   zodiac_sign: i === 0 ? "aries" : `sign${i}`,
   advice_ko: "오늘의 번역",
   source: "mezamashi",
+  source_pinned: true,
 }));
 
 describe("알림과 앱의 소스 일치", () => {
   it("당일 운세가 없으면 이전 날짜로 대체 발송하지 않는다", async () => {
     const test = setup([]);
     expect((await test.run()).status).toBe(409);
-    expect(test.tables).toEqual(["resolved_horoscopes"]);
+    expect(test.tables).toEqual(["resolved_horoscopes_v2"]);
     expect(test.fetch).not.toHaveBeenCalled();
   });
   it("12개라도 번역이 누락되면 발송하지 않는다", async () => {
@@ -134,7 +144,7 @@ describe("알림과 앱의 소스 일치", () => {
     expect(test.fetch).not.toHaveBeenCalled();
     expect(test.rpc).not.toHaveBeenCalled();
   });
-  it("발송 메시지와 탐색 데이터에 메자마시 출처를 사용한다", async () => {
+  it("공통 제목을 사용하고 탐색 데이터에 메자마시 출처를 유지한다", async () => {
     const test = setup(rows);
     expect((await test.run(false)).status).toBe(200);
     const call = test.fetch.mock.calls[0] as unknown as [
@@ -142,7 +152,7 @@ describe("알림과 앱의 소스 일치", () => {
       { body: string },
     ];
     const [message] = JSON.parse(call[1].body);
-    expect(message.title).toBe("양자리 메자마시 운세");
+    expect(message.title).toBe("양자리 오늘의 운세");
     expect(message.data).toEqual({
       date: "2026-10-24",
       zodiac_sign: "aries",
@@ -161,4 +171,31 @@ describe("알림과 앱의 소스 일치", () => {
     });
     expect(test.fetch).not.toHaveBeenCalled();
   });
+});
+
+it("pins WICH before sending", async () => {
+  const test = setup(rows.map((r) => ({ ...r, source: "wich" })));
+  expect((await test.run(false)).status).toBe(200);
+  expect(test.rpc).toHaveBeenCalledWith("pin_daily_horoscope", {
+    p_date: "2026-10-24",
+  });
+  expect(JSON.stringify(test.fetch.mock.calls)).toContain("양자리 오늘의 운세");
+});
+
+it("requires a confirmed pin on every live row, but never in preview", async () => {
+  const test = setup(
+    rows.map((row, i) => ({ ...row, source_pinned: i !== 0 })),
+  );
+  expect((await test.run()).status).toBe(200);
+  expect((await test.run(false)).status).toBe(409);
+  expect(test.rpc.mock.calls.flat()).not.toContain(
+    "claim_daily_horoscope_devices",
+  );
+  expect(test.fetch).not.toHaveBeenCalled();
+});
+
+it("returns 500 when the deferred batch cannot be recorded", async () => {
+  const test = setup([], true, true);
+  expect((await test.run(false)).status).toBe(500);
+  expect(test.fetch).not.toHaveBeenCalled();
 });

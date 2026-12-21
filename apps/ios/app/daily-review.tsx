@@ -1,4 +1,5 @@
-import { HOROSCOPE_SOURCE_LABELS } from '@ohaasa/shared/types/horoscope';
+import { useHoroscopeSources } from '@ohaasa/shared/hooks/useHoroscopeSources';
+import { sourceLabel } from '@ohaasa/shared/lib/horoscopePresentation';
 import { Feather } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -87,8 +88,10 @@ export default function DailyReviewScreen() {
     zodiacSign: zodiacSign ?? null,
     horoscopeRank: horoscope?.rank ?? null,
     horoscopeSource: horoscope?.source ?? null,
+    sourceLabel: horoscope?.source_config?.source_label,
   });
 
+  const { labelFor } = useHoroscopeSources(!!existingReview?.horoscopeSource && !existingReview.sourceLabel);
   const reviewSource = existingReview
     ? existingReview.horoscopeSource
     : horoscope?.source;
@@ -99,7 +102,11 @@ export default function DailyReviewScreen() {
     formatKoreanDate(horoscopeDate),
     zodiac?.ko,
     reviewRank != null ? `운세 ${reviewRank}위` : null,
-    reviewSource ? HOROSCOPE_SOURCE_LABELS[reviewSource] : null,
+    reviewSource
+      ? existingReview?.sourceLabel || (horoscope?.source === reviewSource && horoscope.source_config
+          ? sourceLabel(horoscope.source_config)
+          : labelFor(reviewSource))
+      : null,
   ].filter(Boolean) as string[];
 
   const hasChanges =

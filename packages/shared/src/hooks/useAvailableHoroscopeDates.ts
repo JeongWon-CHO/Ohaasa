@@ -40,7 +40,7 @@ export function useAvailableHoroscopeDates(
     async function load() {
       try {
         const { data, error } = await supabase
-          .from("resolved_horoscopes")
+          .from("resolved_horoscopes_v2")
           .select("date")
           .order("date", { ascending: false })
           .limit(FETCH_LIMIT);

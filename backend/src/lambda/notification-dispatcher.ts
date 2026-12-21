@@ -123,7 +123,12 @@ export async function handler(
     });
   }
 
-  const failed = slots.filter((slot) => !slot.ok);
+  // Deferred slots are reclaimed on the next scheduled run. Keep the final alarm.
+  const failed = slots.filter((slot) => {
+    if (slot.ok) return false;
+    const body = slot.body as {status?: string} | null;
+    return !(slot.status === 409 && body?.status === "deferred" && throughTime < "10:00");
+  });
   if (failed.length > 0) {
     throw new Error(
       `[dispatcher] ${failed.length}/${slots.length} slot(s) failed: ` +

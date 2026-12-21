@@ -47,14 +47,14 @@ async function insert(
   );
 }
 
-async function selected(date: string) {
+async function selected(date: string, v2 = false) {
   return (
     await db.query<{
       source: string;
       mezamashi: unknown;
       love_score: number | null;
     }>(
-      "select source, mezamashi, love_score from public.resolved_horoscopes where date=$1",
+      `select source, mezamashi, love_score from public.resolved_horoscopes${v2 ? "_v2" : ""} where date=$1`,
       [date],
     )
   ).rows;
@@ -79,6 +79,8 @@ beforeAll(async () => {
     "20261026000000_mezamashi_horoscopes.sql",
     "20261026010000_resolved_horoscopes.sql",
     "20261027000000_gogo_horoscopes.sql",
+    "20261219000000_wich.sql",
+    "20261221000000_legacy_wich.sql",
   ]) {
     await db.exec(
       readFileSync(
@@ -87,10 +89,17 @@ beforeAll(async () => {
       ),
     );
   }
+  expect(
+    (
+      await db.query(
+        "select enabled from horoscope_sources where source='wich'",
+      )
+    ).rows,
+  ).toEqual([{ enabled: false }]);
 }, 30_000);
 beforeEach(async () => {
   await db.exec(
-    "reset role; truncate public.horoscopes, public.mezamashi_horoscopes, public.gogo_horoscopes;",
+    "reset role; update horoscope_sources set enabled=true where source='wich'; truncate public.horoscopes, public.mezamashi_horoscopes, public.gogo_horoscopes, public.wich_horoscopes, public.daily_horoscope_sources, public.legacy_wich_dates;",
   );
 });
 afterAll(async () => {
@@ -225,4 +234,281 @@ describe("실제 PostgreSQL 조회 뷰: 날짜별 하나의 완전한 소스", (
       "reset role; create policy read_horoscopes on public.horoscopes for select using (true);",
     );
   });
+});
+
+it("locks the first ready source across slots, never on incomplete data", async () => {
+  const day = "2026-12-19";
+  const pin = () =>
+    db.query("select * from public.pin_daily_horoscope($1)", [day]);
+  await insertWich(day);
+  await expect(
+    db.exec("update public.wich_horoscopes set love_score=6"),
+  ).rejects.toThrow();
+  await insert("gogo", day, 11);
+  await db.exec("set role anon");
+  expect((await selected(day, true))[0]).toMatchObject({
+    source: "wich",
+    love_score: 3,
+  });
+  expect(await selected(day)).toHaveLength(0);
+  expect(
+    (await db.query("select source_config from public.broadcast_horoscopes_v2"))
+      .rows[0],
+  ).toMatchObject({ source_config: { source_label: "WICH", score_max: 5 } });
+  await expect(
+    db.exec("insert into public.legacy_wich_dates values ('2026-12-19')"),
+  ).rejects.toThrow();
+  await expect(pin()).rejects.toThrow();
+  await db.exec("reset role; set role service_role");
+  expect((await pin()).rows).toHaveLength(12);
+  await db.exec("insert into public.legacy_wich_dates values ('2026-12-19')");
+  expect(await selected(day)).toHaveLength(12);
+  await db.exec(
+    "update public.wich_horoscopes set advice_ko='변경' where rank=1",
+  );
+  await db.exec("reset role; delete from public.horoscopes");
+  await insert("gogo", day);
+  expect((await selected(day, true))[0]).toMatchObject({
+    source: "wich",
+    love_score: 3,
+  });
+  await db.exec("set role anon");
+  expect(
+    (
+      await db.query(
+        "select source,advice_ko,love_score from public.resolved_horoscopes",
+      )
+    ).rows,
+  ).toEqual(
+    Array(12).fill({
+      source: "gogo",
+      advice_ko: "번역\n\n※ 오늘은 임시로 WICH 운세가 제공됩니다.",
+      love_score: 3,
+    }),
+  );
+  await db.exec("reset role");
+  expect((await pin()).rows[0]).toMatchObject({ source: "wich" });
+});
+
+it("skips incomplete translations and excludes Sunday Mezamashi", async () => {
+  await insert("mezamashi", "2026-12-19");
+  await insert("gogo", "2026-12-19");
+  await db.exec("update public.horoscopes set advice_ko=null where rank=1");
+  expect((await selected("2026-12-19", true))[0].source).toBe("mezamashi");
+  await db.exec("update public.horoscopes set advice_ko='本文' where rank=1");
+  expect((await selected("2026-12-19", true))[0].source).toBe("mezamashi");
+  await insert("mezamashi", "2026-12-20");
+  expect(await selected("2026-12-20", true)).toHaveLength(0);
+});
+
+it("V2 평일에는 메자마시 대체 후 오하아사 우선, V1은 기존 정책 유지", async () => {
+  const day = "2026-12-21";
+  await insert("mezamashi", day);
+  expect(await selected(day)).toHaveLength(0);
+  expect((await selected(day, true))[0].source).toBe("mezamashi");
+  await insert("ohaasa", day);
+  expect((await selected(day, true))[0].source).toBe("ohaasa");
+});
+
+it("hides tomorrow's scheduled WICH from public views, even with a legacy registration", async () => {
+  await insertWich("2099-12-27");
+  await db.exec(`insert into public.legacy_wich_dates values ('2099-12-27');
+    set role anon`);
+  for (const view of [
+    "wich_horoscopes",
+    "resolved_horoscopes",
+    "resolved_horoscopes_v2",
+    "broadcast_horoscopes_v2",
+    "legacy_wich_dates",
+  ])
+    expect(
+      (await db.query("select date from public." + view)).rows,
+    ).toHaveLength(0);
+  await expect(
+    db.exec("update public.horoscope_sources set score_max=3"),
+  ).rejects.toThrow();
+});
+
+it.each(["ohaasa", "gogo", "mezamashi", "wich"] as const)(
+  "preserves pinned %s rows across recollection and deletion",
+  async (source) => {
+    const day = source === "ohaasa" ? "2026-12-21" : "2026-12-19";
+    const table =
+      source === "wich" || source === "mezamashi"
+        ? source + "_horoscopes"
+        : "horoscopes";
+    if (source === "wich") await insertWich(day);
+    else await insert(source, day);
+    await db.exec(`update ${table} set advice_ko='확정 전' where rank=1`);
+    const pin = () =>
+      db.query(
+        "select source,advice_ko from pin_daily_horoscope($1) order by rank",
+        [day],
+      );
+    const first = (await pin()).rows;
+    expect(first).toHaveLength(12);
+    expect(first[0]).toMatchObject({ source, advice_ko: "확정 전" });
+    await db.exec(`insert into ${table} select * from ${table}
+      on conflict(date,zodiac_sign) do update set advice_ko='변경됨';
+      delete from ${table} where rank=2`);
+    if (source !== "wich")
+      await db.exec(`update ${table} set advice_ko=null where rank=1`);
+    expect((await pin()).rows).toEqual(first);
+    expect(await selected(day, true)).toHaveLength(12);
+  },
+);
+
+async function insertWich(day: string) {
+  await db.query(
+    `insert into public.wich_horoscopes(date,zodiac_sign,zodiac_name,rank,advice,advice_ko,lucky_color,lucky_color_ko,lucky_item,lucky_item_ko,love_score,work_score,money_score)
+    select $1::date,sign,sign,i,'original','번역','白','흰색','本','책',3,4,5
+    from unnest($2::text[]) with ordinality as a(sign,i)`,
+    [day, signs],
+  );
+}
+
+const activate = (date: string) =>
+  db.query("select public.activate_legacy_wich($1) as result", [date]);
+async function kstDay(offset = 0) {
+  return (
+    await db.query<{ day: string }>(
+      "select ((now() at time zone 'Asia/Seoul')::date + $1::int)::text as day",
+      [offset],
+    )
+  ).rows[0].day;
+}
+
+it("activates once, verifies both views, and never pins or exposes tomorrow", async () => {
+  const today = await kstDay(),
+    tomorrow = await kstDay(1);
+  await insertWich(today);
+  await insertWich(tomorrow);
+  await db.exec("set role anon");
+  await expect(activate(today)).rejects.toThrow();
+  await db.exec("reset role; set role service_role");
+  await expect(activate(await kstDay(-1))).rejects.toThrow();
+  for (const day of [today, today, tomorrow]) {
+    expect((await activate(day)).rows[0]).toMatchObject({
+      result: { result: day === today ? "verified" : "scheduled", count: 12 },
+    });
+  }
+  expect((await db.query("select * from legacy_wich_dates")).rows).toHaveLength(
+    2,
+  );
+  expect(
+    (await db.query("select * from daily_horoscope_sources")).rows,
+  ).toHaveLength(0);
+  expect(await selected(tomorrow)).toHaveLength(0);
+});
+it("rolls back only a new registration if V1 verification fails", async () => {
+  const today = await kstDay();
+  await insertWich(today);
+  await db.exec(
+    "alter view resolved_horoscopes rename to original_v1; create view resolved_horoscopes as select * from original_v1 where rank < 12",
+  );
+  try {
+    await expect(activate(today)).rejects.toThrow(/verification/);
+    expect(
+      (await db.query("select * from legacy_wich_dates")).rows,
+    ).toHaveLength(0);
+    await db.query("insert into legacy_wich_dates(date) values ($1)", [today]);
+    await expect(activate(today)).rejects.toThrow(/verification/);
+    expect(
+      (await db.query("select * from legacy_wich_dates")).rows,
+    ).toHaveLength(1);
+  } finally {
+    await db.exec(
+      "drop view resolved_horoscopes; alter view original_v1 rename to resolved_horoscopes",
+    );
+  }
+});
+it("does not activate incomplete WICH or replace a normal selection", async () => {
+  const day = await kstDay();
+  await expect(activate(day)).rejects.toThrow(/incomplete/);
+  await insertWich(day);
+  await insert(
+    [0, 6].includes(new Date(day).getUTCDay()) ? "gogo" : "ohaasa",
+    day,
+  );
+  expect((await activate(day)).rows[0]).toMatchObject({
+    result: { result: "normal source available" },
+  });
+  expect((await db.query("select * from legacy_wich_dates")).rows).toHaveLength(
+    0,
+  );
+});
+
+it("does not return an unpinned source arriving between the insert and re-read", async () => {
+  // Force the same visibility change as a concurrent commit between RPC statements.
+  await db.exec(`create function late_rows() returns trigger language plpgsql as $$
+    begin
+      insert into public.horoscopes(date,source,zodiac_sign,zodiac_name,rank,advice,advice_ko)
+      select '2026-12-21','ohaasa',sign,sign,i,'text','번역'
+      from unnest(array['${signs.join("','")}']) with ordinality as a(sign,i)
+      on conflict do nothing;
+      return null;
+    end; $$;
+    create trigger late_rows after insert on daily_horoscope_sources
+    for each statement execute function late_rows();`);
+  try {
+    const pin = () =>
+      db.query("select source_pinned from pin_daily_horoscope('2026-12-21')");
+    expect((await pin()).rows).toHaveLength(0);
+    expect((await pin()).rows).toEqual(Array(12).fill({ source_pinned: true }));
+  } finally {
+    await db.exec(
+      "drop trigger late_rows on daily_horoscope_sources; drop function late_rows()",
+    );
+  }
+});
+
+it("hides disabled WICH from the picker, resolution and manual activation", async () => {
+  const day = await kstDay();
+  await insertWich(day);
+  await db.exec(
+    "update horoscope_sources set enabled=false where source='wich'; set role anon",
+  );
+  expect(await selected(day, true)).toHaveLength(0);
+  expect(
+    (await db.query("select * from horoscope_sources where source='wich'"))
+      .rows,
+  ).toHaveLength(0);
+  expect(
+    (await db.query("select * from broadcast_horoscopes_v2")).rows,
+  ).toHaveLength(0);
+  await db.exec("reset role;set role service_role");
+  expect(
+    (await db.query("select * from pin_daily_horoscope($1)", [day])).rows,
+  ).toHaveLength(0);
+  await expect(activate(day)).rejects.toThrow(/disabled/);
+});
+
+it.each(["mezamashi", "wich"] as const)("keeps unregistered weekday V1 independent of a %s push", async source => {
+  const day = "2026-12-21";
+  if (source === "wich") await insertWich(day);
+  else await insert(source, day);
+  await db.exec("set role service_role");
+  const push = await db.query("select source from pin_daily_horoscope($1)", [day]);
+  expect(push.rows).toEqual(Array(12).fill({ source }));
+  await db.exec("set role anon");
+  expect(await selected(day)).toHaveLength(0);
+  expect(await selected(day, true)).toHaveLength(12);
+});
+
+it("keeps only pinned WICH visible and identical for later batches after disabling", async () => {
+  const day = "2026-12-20";
+  await insertWich(day);
+  await insertWich("2026-12-19");
+  await db.query("insert into legacy_wich_dates(date) values ($1)", [day]);
+  const pin = () => db.query("select * from pin_daily_horoscope($1) order by rank", [day]);
+  await db.exec("set role service_role");
+  const first = await pin();
+  expect(first.rows).toHaveLength(12);
+  await db.exec("reset role; update horoscope_sources set enabled=false where source='wich'; set role anon");
+  expect(await selected(day)).toHaveLength(12);
+  expect((await db.query("select * from resolved_horoscopes_v2 order by rank")).rows).toEqual(first.rows);
+  expect((await db.query("select * from wich_horoscopes")).rows).toHaveLength(12);
+  expect((await db.query("select * from broadcast_horoscopes_v2")).rows).toHaveLength(0);
+  await db.exec("reset role; set role service_role");
+  expect((await pin()).rows).toEqual(first.rows);
 });

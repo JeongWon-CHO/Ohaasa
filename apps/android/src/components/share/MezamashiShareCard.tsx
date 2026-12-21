@@ -9,6 +9,7 @@ import { ZodiacHeroCircle } from '@/src/components/final/ZodiacHeroCircle';
 import { colors, gradients } from '@/src/constants/design';
 
 interface MezamashiShareCardProps {
+  label: string;
   horoscope: MezamashiHoroscope;
   zodiac: ZodiacInfo;
 }
@@ -27,7 +28,7 @@ function InfoRow({ label, value }: { label: string; value: string | null }) {
 
 /** 순위별 추가 항목에 따라 높이를 늘려 전체 내용을 캡처한다. */
 export const MezamashiShareCard = forwardRef<View, MezamashiShareCardProps>(
-  function MezamashiShareCard({ horoscope, zodiac }, ref) {
+  function MezamashiShareCard({ horoscope, zodiac, label }, ref) {
     const [, month, day] = horoscope.date.split('-').map(Number);
     const extra = horoscope.extra_advice_ko ?? horoscope.extra_advice;
     const person = horoscope.lucky_person_ko ?? horoscope.lucky_person;
@@ -38,7 +39,7 @@ export const MezamashiShareCard = forwardRef<View, MezamashiShareCardProps>(
         <LinearGradient colors={gradients.screen} style={styles.card}>
           <View style={styles.heading}>
             <Text style={styles.date}>
-              ✦ {month}월 {day}일 메자마시 ✦
+              ✦ {month}월 {day}일 {label} ✦
             </Text>
             <ZodiacHeroCircle
               zodiac={zodiac}

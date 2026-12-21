@@ -17,6 +17,7 @@ export type DailyReview = {
   memorableItems: string[]; // 한국어 레이블 저장 — 추후 서버 동기화 시 코드값으로 마이그레이션 필요
   note: string;
   horoscopeRank: number | null;
+  sourceLabel?: string;
   horoscopeSource?: HoroscopeSource | null;
   createdAt: string;
   updatedAt: string;
@@ -53,6 +54,7 @@ type UpsertParams = {
   date: string;
   zodiacSign: ZodiacSign;
   horoscopeRank: number | null;
+  sourceLabel?: string;
   horoscopeSource?: HoroscopeSource | null;
 };
 
@@ -77,6 +79,7 @@ export async function upsertDailyReview({
   date,
   zodiacSign,
   horoscopeRank,
+  sourceLabel,
   horoscopeSource,
 }: UpsertParams): Promise<DailyReview> {
   const all = await loadAll();
@@ -92,6 +95,7 @@ export async function upsertDailyReview({
     memorableItems: draft.memorableItems,
     note: draft.note,
     horoscopeRank: existing ? existing.horoscopeRank : horoscopeRank,
+    sourceLabel: existing ? existing.sourceLabel : sourceLabel,
     horoscopeSource: existing
       ? (existing.horoscopeSource ?? null)
       : (horoscopeSource ?? null),
