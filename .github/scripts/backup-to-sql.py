@@ -43,12 +43,16 @@ RESTORE_TABLES = [
     ("question_answer_reply_reports", ["reply_id", "device_id"]),
     ("gogo_horoscopes", ["date", "zodiac_sign"]),
     ("mezamashi_horoscopes", ["date", "zodiac_sign"]),
+    ("horoscope_sources", ["source"]),
+    ("wich_horoscopes", ["date", "zodiac_sign"]),
+    ("daily_horoscope_sources", ["date"]),
+    ("legacy_wich_dates", ["date"]),
     ("community_moderation_events", ["id"]),
     ("community_bans", ["device_id"]),
 ]
 
 # manifest version이 없는 예전 백업(2026-12-18 이전)에는 이 네 테이블이 **한꺼번에** 없었다.
-# version 2 이상이면 13개가 전부 있어야 한다.
+WICH_TABLES = {"horoscope_sources", "wich_horoscopes", "daily_horoscope_sources", "legacy_wich_dates"}
 LEGACY_MISSING = {"gogo_horoscopes", "mezamashi_horoscopes", "community_bans", "community_moderation_events"}
 MUST_HAVE_ROWS = {"horoscopes", "user_devices"}
 
@@ -110,6 +114,7 @@ def expired_event(row: dict, now) -> bool:
 # 이번 복원이 넣거나 바꾼 행을 모은다. 파생 상태 보정과 검사는 이 범위에서만 한다.
 #   테이블 → (모을 임시 테이블, 반환할 컬럼, 새로 넣은 행인지 기록할지)
 AFFECTS = {
+    "daily_horoscope_sources": ("_affected_pins", "date", False),
     "question_answers": ("_affected_answers", "id", True),
     "question_answer_likes": ("_affected_answers", "answer_id", False),
     "question_answer_reports": ("_affected_answers", "answer_id", False),
@@ -124,6 +129,7 @@ drop table if exists pg_temp._restore_summary;
 create temp table _restore_summary (item text, backup_rows int, written int);
 create temp table _affected_answers (id uuid, inserted boolean) on commit drop;
 create temp table _affected_replies (id uuid, inserted boolean) on commit drop;
+create temp table _affected_pins (id date primary key, inserted boolean) on commit drop;
 create temp table _affected_bans (id text, inserted boolean) on commit drop;"""
 
 # SQL 문장 하나에 넣는 행 수.
@@ -225,6 +231,9 @@ def triggers_restore(table: str) -> list:
 
 def on_conflict_sql(table: str, pk: list, columns: list, mode: str) -> str:
     # missing: 어떤 UNIQUE와 충돌하든 그 행은 건너뛴다(지금 DB 행이 이긴다).
+    # 지연 UNIQUE(date,rank)는 충돌 판정에 쓸 수 없어 PK만 지정한다.
+    if mode == "missing" and table == "wich_horoscopes":
+        return "on conflict (date, zodiac_sign) do nothing"
     if mode == "missing" or table in KEEP_EXISTING:
         return "on conflict do nothing"
     updates = [c for c in columns if c not in pk]
@@ -249,6 +258,8 @@ def insert_sql(table: str, pk: list, rows: list, mode: str) -> list:
     # 같은 트랜잭션에서 먼저 넣은 부모와, 복원 대상 DB에 원래 있던 부모를 모두 본다.
     parent = PARENTS.get(table)
     conditions = []
+    if table == "wich_horoscopes" and mode == "missing":
+        conditions.append("not exists (select 1 from public.wich_horoscopes w where w.date=x.date and w.rank=x.rank)")
     if parent:
         conditions.append(f"exists (select 1 from public.{quote_ident(parent[1])} p where p.{quote_ident(parent[2])} = x.{quote_ident(parent[0])})")
     if table in ROW_FILTER:
@@ -355,14 +366,19 @@ def load_backup(src: str) -> dict:
         raise SystemExit(f"manifest에 없는 파일이 있습니다: {', '.join(stray)}")
 
     absent = known - set(tables)
-    if manifest.get("version") is None:
-        # 예전 백업: 네 테이블이 한꺼번에 없어야 한다. 일부만 없으면 불완전한 백업이다.
-        if absent and absent != LEGACY_MISSING:
+    version = manifest.get("version")
+    if version is None:
+        if absent not in (WICH_TABLES, WICH_TABLES | LEGACY_MISSING):
             raise SystemExit(f"불완전한 백업입니다(없는 테이블: {', '.join(sorted(absent))}).")
-        if absent:
-            print(f"  ! version 없는 예전 백업 — 없는 테이블은 복원하지 않음: {', '.join(sorted(absent))}")
+    elif version == 2:
+        if absent != WICH_TABLES:
+            raise SystemExit("불완전한 백업입니다. v2는 기존 13개 테이블이 필요합니다.")
+    elif version != 3:
+        raise SystemExit("지원하지 않는 백업 버전입니다.")
     elif absent:
         raise SystemExit(f"필수 테이블이 백업에 없습니다: {', '.join(sorted(absent))} — 불완전한 백업입니다.")
+    if absent:
+        print(f"  ! 이전 백업에서 제외된 테이블: {', '.join(sorted(absent))}")
 
     data = {}
     for table in tables:
@@ -374,7 +390,8 @@ def load_backup(src: str) -> dict:
             raise SystemExit(f"{table}: manifest {counts[table]}행인데 파일은 {len(rows)}행입니다.")
         data[table] = rows
 
-    empty = sorted(t for t in MUST_HAVE_ROWS if not data.get(t))
+    required_rows = MUST_HAVE_ROWS | ({"horoscope_sources"} if version == 3 else set())
+    empty = sorted(t for t in required_rows if not data.get(t))
     if empty:
         raise SystemExit(f"비어 있으면 안 되는 테이블이 0행입니다: {', '.join(empty)}")
     return data
@@ -479,6 +496,27 @@ def main() -> None:
         print(f"  {table:<32} {len(rows):>6} rows")
 
     body += ["-- 테이블 사이의 파생 상태(이번 복원이 건드린 범위만)", RECONCILE_SQL]
+    if "wich_horoscopes" in names:
+        # 지연된 순위 검사를 마쳐야 ALTER TABLE로 트리거 상태를 복구할 수 있다.
+        body.append("set constraints all immediate;")
+    if "daily_horoscope_sources" in names:
+        # RETURNING으로 기록한 날짜만 실제 발송 뷰에서 검사한다.
+        body.append("""
+do $check_pins$
+begin
+  if exists (
+    select p.id
+    from _affected_pins p
+    left join public.daily_horoscope_sources d on d.date = p.id
+    left join public.resolved_horoscopes_v2 v
+      on v.date = p.id and v.source = d.source and v.source_pinned
+    group by p.id
+    having count(v.zodiac_sign) <> 12 or count(distinct v.zodiac_sign) <> 12
+  ) then
+    raise exception 'RESTORE_CHECK_FAILED: pinned_horoscope';
+  end if;
+end;
+$check_pins$;""")
     for table in guarded:
         body += triggers_restore(table)
     body += summary_sql()

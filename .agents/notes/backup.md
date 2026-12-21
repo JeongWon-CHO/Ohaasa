@@ -2,12 +2,12 @@
 
 무료 티어는 자동 백업이 없다. 매일 KST 07:30(`30 22 * * *` UTC)에 테이블을 떠서 **암호화한 뒤** GitHub Actions 아티팩트로 30일 보관한다.
 
-- **가장 아픈 손실은 원본 운세 테이블이다.** 방송사 API는 당일치만 주므로 `horoscopes`(+ `gogo_horoscopes` · `mezamashi_horoscopes`) 누적분은 날아가면 복구 수단이 없다. `user_devices`가 날아가면 전 사용자가 앱을 다시 열 때까지 알림이 끊긴다.
+- **가장 아픈 손실은 원본 운세 테이블이다.** 방송사 API는 당일치만 주므로 `horoscopes`(+ `gogo_horoscopes` · `mezamashi_horoscopes` · `wich_horoscopes`) 누적분은 날아가면 복구 수단이 없다. `user_devices`가 날아가면 전 사용자가 앱을 다시 열 때까지 알림이 끊긴다.
 - **`pg_dump`가 아니라 PostgREST로 뜬다**(`.github/scripts/backup-tables.py`). DB 비밀번호 없이 `SUPABASE_SERVICE_ROLE_KEY` 하나로 끝나기 때문이다(pg_dump 경로는 pooler 접속 · 비밀번호 인코딩 · PG17 클라이언트 버전까지 맞아야 해서 실패 지점이 많았다).
   - **스키마 DDL은 담기지 않는다 — 데이터만이다.** 테이블이 통째로 사라지면 `supabase/migrations/`로 스키마를 먼저 되살린 뒤 데이터를 넣는다(→ supabase.md).
   - **반드시 `service_role` 키여야 한다.** anon은 `notification_log` · `*_reports`에 SELECT 권한이 없다.
 - **`PAGE = 500`은 `db-max-rows`(1000)보다 작아야 한다.** 정렬 키 필수, 합성 PK는 두 컬럼 모두. `notification_log`는 정렬 키를 OpenAPI 스키마에서 동적으로 고른다.
-- **조용한 실패 방지 장치 셋**: ① 응답이 배열이 아니면(에러 JSON) 즉시 중단 ② `horoscopes` · `user_devices`가 0행이면 실패 ③ `manifest.json`에 테이블별 행 수 기록.
+- **조용한 실패 방지 장치 셋**: ① 응답이 배열이 아니면(에러 JSON) 즉시 중단 ② `horoscopes` · `user_devices` · `horoscope_sources` 중 하나라도 0행이면 실패 ③ `manifest.json`에 테이블별 행 수 기록.
 - **암호화 필수.** 레포가 public이라 Actions 아티팩트는 GitHub에 로그인한 누구나 받을 수 있다. 백업엔 `device_id`(쓰기 권한의 베어러 토큰)·`push_token`·신고자 정보가 그대로 들어 있으므로 **age로 암호화한 `backup.tar.gz.age`만 올린다.** 2026-12-18 이전 아티팩트는 평문이었다.
   - 공개키: `.github/backup-recipient.txt`(post-quantum `age1pq1…`, age v1.3+ 필요). 워크플로는 age v1.4.0 릴리스 바이너리를 SHA256 고정으로 받는다.
   - 비밀키: 운영자 PC `~/ohaasa-backup.key` + 별도 보관 사본. **저장소·GitHub Secrets에 절대 두지 않는다.** 잃으면 모든 백업을 못 연다.
@@ -19,7 +19,7 @@
   - 대신 **테이블 소유자(SQL Editor 기본 역할 `postgres` 또는 psql)로 SQL을 실행한다.** 소유자는 GRANT · RLS와 무관하고, 트리거를 트랜잭션 안에서만 끌 수 있다.
   1. 복호화: 아티팩트 zip을 풀고 `age -d -i ~/ohaasa-backup.key -o backup.tar.gz backup.tar.gz.age && tar -xzf backup.tar.gz`. **평문은 레포 밖 임시 폴더에서 풀고, 끝나면 지운다**(생성된 SQL도 평문이다).
   2. 변환: `python3 -I .github/scripts/backup-to-sql.py backup restore-sql [--mode missing|overwrite] [--only 테이블,...]` → `restore.sql` · `verify.sql`. **출력 폴더는 새 폴더여야 한다.**
-     - **모드**(빈 DB에 전체 복원하면 둘의 결과는 같다)
+     - **모드**(새 DB에도 마이그레이션이 넣은 출처 설정이 있다)
        - `missing`(기본): 지금 DB에 없는 행만 넣는다. 남아 있는 행은 건드리지 않고, 다른 UNIQUE와 충돌하는 행도 건너뛴다. **지워진 행을 되살릴 때.**
        - `overwrite`: 남아 있는 행도 백업 값으로 되돌린다. **잘못된 UPDATE를 되돌릴 때만.** 백업 이후의 정상 변경(글 수정 등)도 함께 되돌아간다.
      - **두 모드 모두 되돌리면 안 되는 상태는 지킨다**(남아 있는 행 기준).
@@ -31,7 +31,7 @@
      - **되살리기의 부작용**: 백업 이후 **의도적으로 지운 행도 되살아난다** — 사용자가 지운 글 · 운영자가 해제한(지운) 차단. 전체 복원보다 `--only`로 망가진 테이블만 고르고, 복원 뒤 그 기간의 삭제 · 해제 기록을 확인한다.
      - 다음이면 SQL을 만들지 않고 멈춘다.
      - manifest에 있는 파일이 없다 · 행 수가 다르다 · manifest에 없는 파일이 있다.
-     - `version: 2` 백업(PR #109 머지 이후의 백업)인데 13개 테이블 중 하나라도 없다. version이 없는 예전 백업은 `gogo_horoscopes` · `mezamashi_horoscopes` · `community_bans` · `community_moderation_events` **네 개가 한꺼번에** 없을 때만 받는다.
+     - v3는 17개, v2는 기존 13개 테이블이 모두 필요하다. 버전 없는 백업은 기존 13개 또는 여기서 `gogo_horoscopes` · `mezamashi_horoscopes` · `community_bans` · `community_moderation_events`가 모두 빠진 9개만 허용한다.
      - `horoscopes` · `user_devices`가 0행이다.
      - 같은 PK가 두 번 담긴 행은 하나로 합치고(나중 것) 개수를 출력한다. `backup-tables.py`가 offset으로 페이지를 나눠 읽어, 덤프 도중 행이 들어오면 페이지 경계 행이 다음 페이지에 또 담길 수 있다(07:30 백업은 앱 사용 시간대다).
      - `--only`가 비었거나, 고른 테이블이 백업에서 모두 0행이다.
@@ -65,3 +65,12 @@
 ## 새 테이블을 만들면
 
 `.github/scripts/backup-tables.py`의 `BASE_TABLES`에 `(테이블, 정렬키)`를, `backup-to-sql.py`의 `RESTORE_TABLES`에 `(테이블, PK)`를 FK 순서에 맞춰 추가한다. 생성 컬럼이 있으면 `GENERATED_COLUMNS`, FK가 있으면 `PARENTS`, 다른 테이블과 맞물린 파생 상태가 있으면 `RECONCILE_SQL` · `CHECKS`(위 표)도 고친다. 백업 구성이 바뀌면 manifest `version`을 올리고 복원기의 판정도 맞춘다. 테스트의 `TABLES`도 같이 맞춘다. 정렬키는 PK 전체(합성 PK면 모든 컬럼). **빠뜨려도 백업은 조용히 성공한다** — 2026-12-18까지 `gogo_horoscopes` · `mezamashi_horoscopes` · `community_bans` · `community_moderation_events`가 이렇게 빠져 있었다. `service_role`에 SELECT 권한이 있어야 한다(→ supabase.md).
+
+
+## WICH 배포와 복원
+
+- **백업 도구를 main에 병합하기 전에** WICH 마이그레이션 두 개를 적용하고 PostgREST에서 service_role로 17개 테이블을 모두 읽을 수 있는지 확인한다. 병합 직후 백업 워크플로를 수동 실행해 v3와 17개 테이블을 확인한다. 새 백업은 한 테이블이라도 누락되면 실패한다. 스키마 캐시와 권한을 확인한다. 이전 9개·13개 백업은 복원만 지원한다.
+- 전체 또는 부분 복원으로 추가·갱신한 고정 날짜마다 resolved_horoscopes_v2에서 같은 출처의 서로 다른 별자리 12건이 조회되어야 한다. RESTORE_CHECK_FAILED: pinned_horoscope가 나오면 전체 복원이 실패한다. 열린 트랜잭션은 ROLLBACK하고 해당 날짜 원본의 순위 충돌·번역 누락을 확인한다. 고정 이력만 복원하려면 대상 DB에 원본이 먼저 준비되어 있어야 한다.
+- v3에는 출처 설정 `horoscope_sources`, 운세 `wich_horoscopes`, 고정 이력 `daily_horoscope_sources`, 구버전 등록일 `legacy_wich_dates`가 포함된다. 출처 설정은 0행이면 실패한다. 나머지 세 테이블은 비어 있어도 파일이 필요하다.
+- 새 DB에서 기본 missing 복원은 마이그레이션의 기본 설정(WICH 비활성)을 보존한다. 백업 당시 설정까지 복구하려면 활성화 여부를 검토한 뒤 별도 출력 폴더에 `--only horoscope_sources --mode overwrite`로 변환하고 적용한다. 고정 이력과 등록일, 해당 날짜의 V1·V2 결과를 확인한다.
+- WICH의 (date, rank)는 지연 UNIQUE다. missing은 이미 사용 중인 순위를 건너뛰고 별자리 PK로 충돌을 처리한다. overwrite는 순위 교환을 허용하며 트리거 복구 전에 제약을 검사한다. 최종 순위가 중복되면 전체 트랜잭션이 실패한다. 복원 중에는 출처 보호 트리거도 꺼지므로 고정일을 덮어쓸 때는 기존 발송 내용과 대조한다.
