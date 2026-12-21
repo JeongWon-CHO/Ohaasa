@@ -37,7 +37,7 @@ GitHub Actions:
 
 ## 저장
 
-- 메인 크롤러 → `horoscopes` upsert(`onConflict: date,zodiac_sign`). **PK가 `(date, zodiac_sign)`이라 같은 날 소스별로 따로 저장되지 않는다.**
+- 메인 크롤러 → `horoscopes` upsert(`onConflict: date,zodiac_sign`). **`(date, zodiac_sign)`이 UNIQUE라 같은 날 소스별로 따로 저장되지 않는다**(PK는 `id`). `source`는 `ohaasa` · `gogo`만 허용한다(CHECK).
   - 필드: `date · zodiac_sign · zodiac_name · rank · advice · advice_ko · source` + `lucky_*` · `*_score`.
 - 주말 대체 경로 → `mezamashi_horoscopes`.
 - **`resolved_horoscopes_v2`** (20261219000000_wich.sql) — 날짜별 한 소스만 노출한다.

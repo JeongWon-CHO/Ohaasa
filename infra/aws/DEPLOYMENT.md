@@ -69,7 +69,21 @@ npx --yes supabase@latest migration repair 20260919000000 --status applied
 npx --yes supabase@latest migration list
 ```
 
-목록에서 `20260919000000`의 Local/Remote 버전이 일치하는지 확인한다. 그 다음
+목록에서 `20260919000000`의 Local/Remote 버전이 일치하는지 확인한다.
+
+### 기준선 마이그레이션 이력 보정 (`20260101000000`, 반드시)
+
+`20260101000000_baseline_legacy_schema.sql`은 대시보드에서 손으로 만든 테이블을 저장소로 옮긴 기준선이다.
+운영 DB에는 이미 있으므로 **실행하지 않고 이력만 `applied`로 표시한다.** 원격의 마지막 마이그레이션보다
+앞 번호라, 보정하지 않으면 다음 `db push`가 "last migration 앞에 끼워 넣을 파일이 있다"는 오류로 멈춘다.
+**`--include-all`로 밀어붙이지 않는다** — 운영에서 기준선이 실행된다.
+
+```sh
+npx --yes supabase@latest migration repair 20260101000000 --status applied
+npx --yes supabase@latest migration list
+```
+
+목록에서 `20260101000000`의 Local/Remote가 모두 채워졌는지 확인한 뒤 다음 단계로 간다. 그 다음
 dry-run에서 `20260922000000_notification_scheduling.sql` 하나만 표시되는지 확인하고
 실제 적용한다.
 

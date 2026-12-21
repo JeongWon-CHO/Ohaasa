@@ -10,6 +10,7 @@
     "crawl:mezamashi": "tsx src/mezamashi/main.ts",
     "community:preview": "node --import tsx scripts/community-preview.mjs",
     "community:test": "node --import tsx --test scripts/community-preview.check.mjs ../.github/scripts/community-automation.test.mjs",
+    "supabase:test": "node scripts/run-supabase-tests.mjs",
     "test": "vitest run",
     "test:watch": "vitest"
   },
