@@ -34,6 +34,8 @@ Step Functions 크롤 성공 직후 ──────────────�
 
 ## 함정
 
+- 실발송은 RPC와 Edge Function 양쪽에서 source_pinned를 확인한다. 미고정 행은 기기 claim 전에 보류한다. 배치 종료 기록 실패는 준비 지연과 분리해 HTTP 500으로 전달한다.
+
 - 10시 전에는 409 + deferred만 대기로 처리한다. 다음 실행이 다시 시도한다. 10시에도 미준비이면 오류로 처리하며 그 외 장애는 즉시 오류로 처리한다.
 - 2026-12-19부터 뷰와 EF 모두 번역이 완전한 출처만 사용한다. 모든 방송사가 같은 제목을 사용한다. dry-run은 resolved_horoscopes_v2를 읽고 실발송은 같은 뷰를 반환하는 RPC를 쓴다. 기기가 없거나 Expo 전송이 실패해도 이미 고정한 출처를 유지한다.
 - EF 인증은 `Authorization` 헤더 문자열 비교다. AWS 쪽 secret과 Edge secret `OHAASA_SERVICE_ROLE_KEY`가 다르면 401.

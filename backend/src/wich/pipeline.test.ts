@@ -62,16 +62,19 @@ it.each(["cached", "stale", "dry_run", "saved", "partial"])(
     const db = {
       from: () => ({
         select: () => ({
-          eq: async () => ({
-            data:
-              mode === "cached"
-                ? names.map(() => ({
-                    advice_ko: "번역",
-                    lucky_color_ko: "흰색",
-                    lucky_item_ko: "책",
-                  }))
-                : [],
-          }),
+          eq: async (column: string) =>
+            column === "source"
+              ? { data: [{ enabled: true }] }
+              : {
+                  data:
+                    mode === "cached"
+                      ? names.map(() => ({
+                          advice_ko: "번역",
+                          lucky_color_ko: "흰색",
+                          lucky_item_ko: "책",
+                        }))
+                      : [],
+                },
         }),
         upsert,
       }),
@@ -110,3 +113,18 @@ it.each(["cached", "stale", "dry_run", "saved", "partial"])(
     } else expect(upsert).not.toHaveBeenCalled();
   },
 );
+
+it("does not fetch or translate WICH while disabled", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const db = {
+    from: () => ({
+      select: () => ({ eq: async () => ({ data: [{ enabled: false }] }) }),
+    }),
+  } as unknown as SupabaseClient;
+  for (const dry of [false, true])
+    expect(await collectWich(db, date, dry)).toBe("disabled");
+  expect(fetch).not.toHaveBeenCalled();
+  expect(translateAdvice).not.toHaveBeenCalled();
+  expect(translateHoroscopePhrase).not.toHaveBeenCalled();
+});

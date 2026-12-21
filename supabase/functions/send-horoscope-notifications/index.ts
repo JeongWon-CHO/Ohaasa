@@ -20,6 +20,7 @@ interface HoroscopeRow {
   zodiac_sign: string;
   advice_ko: string;
   source: string;
+  source_pinned?: boolean;
 }
 
 const ZODIAC_NAME: Record<string, string> = {
@@ -104,6 +105,7 @@ Deno.serve(async (request) => {
     });
     if (error)
       console.error(`[notify] Failed to finish batch: ${error.message}`);
+    return !error;
   };
 
   if (!dryRun) {
@@ -133,7 +135,7 @@ Deno.serve(async (request) => {
         .eq("date", date)
     : await supabase
         .rpc("pin_daily_horoscope", { p_date: date })
-        .select("zodiac_sign, advice_ko, source");
+        .select("zodiac_sign, advice_ko, source, source_pinned");
 
   const horoscopeRows = (horoscopeData ?? []) as HoroscopeRow[];
   const uniqueSigns = new Set(horoscopeRows.map((row) => row.zodiac_sign));
@@ -143,16 +145,18 @@ Deno.serve(async (request) => {
     uniqueSigns.size === 12 &&
     horoscopeRows.every(
       (row) =>
+        (dryRun || row.source_pinned === true) &&
         Boolean(row.advice_ko?.trim()) &&
         row.source === horoscopeRows[0].source,
     );
 
   if (!ready) {
     if (!dryRun) {
-      await finish("deferred", {
+      const recorded = await finish("deferred", {
         reason: horoscopeError ? "query_failed" : "horoscopes_not_ready",
         row_count: horoscopeRows.length,
       });
+      if (!recorded) return json({ status: "batch_record_failed" }, 500);
     }
     return json(
       { status: "deferred", date, row_count: horoscopeRows.length },
@@ -324,7 +328,8 @@ Deno.serve(async (request) => {
   }
 
   const status = failed > 0 ? "partial" : "succeeded";
-  await finish(status, { disabled });
+  if (!(await finish(status, { disabled })))
+    return json({ status: "batch_record_failed" }, 500);
   return json(
     {
       status,

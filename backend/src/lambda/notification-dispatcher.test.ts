@@ -52,6 +52,7 @@ it.each([
   ["06:00",409,"deferred",false],
   ["10:00",409,"deferred",true],
   ["06:00",500,"deferred",true],
+  ["06:00",500,"batch_record_failed",true],
   ["06:00",409,"conflict",true],
 ] as const)("dispatcher %s HTTP %i %s",async(throughTime,status,state,alarm)=>{
   vi.stubEnv("SUPABASE_URL","https://example.invalid");

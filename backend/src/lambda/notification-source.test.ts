@@ -26,8 +26,10 @@ function setup(
     zodiac_sign: string;
     advice_ko: string | null;
     source: string;
+    source_pinned?: boolean;
   }>,
   claimed = true,
+  finishFails = false,
 ) {
   const tables: string[] = [];
   const rpc = vi.fn((name: string) =>
@@ -46,7 +48,10 @@ function setup(
                     },
                   ]
                 : null,
-          error: null,
+          error:
+            finishFails && name === "finish_notification_batch"
+              ? { message: "write failed" }
+              : null,
         },
   );
   const db = {
@@ -116,6 +121,7 @@ const rows = Array.from({ length: 12 }, (_, i) => ({
   zodiac_sign: i === 0 ? "aries" : `sign${i}`,
   advice_ko: "오늘의 번역",
   source: "mezamashi",
+  source_pinned: true,
 }));
 
 describe("알림과 앱의 소스 일치", () => {
@@ -174,4 +180,22 @@ it("pins WICH before sending", async () => {
     p_date: "2026-10-24",
   });
   expect(JSON.stringify(test.fetch.mock.calls)).toContain("양자리 오늘의 운세");
+});
+
+it("requires a confirmed pin on every live row, but never in preview", async () => {
+  const test = setup(
+    rows.map((row, i) => ({ ...row, source_pinned: i !== 0 })),
+  );
+  expect((await test.run()).status).toBe(200);
+  expect((await test.run(false)).status).toBe(409);
+  expect(test.rpc.mock.calls.flat()).not.toContain(
+    "claim_daily_horoscope_devices",
+  );
+  expect(test.fetch).not.toHaveBeenCalled();
+});
+
+it("returns 500 when the deferred batch cannot be recorded", async () => {
+  const test = setup([], true, true);
+  expect((await test.run(false)).status).toBe(500);
+  expect(test.fetch).not.toHaveBeenCalled();
 });

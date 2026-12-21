@@ -139,11 +139,21 @@ export async function storedWich(db: SupabaseClient, date: string) {
   return data;
 }
 
+export async function wichEnabled(db: SupabaseClient) {
+  const { data, error } = await db
+    .from("horoscope_sources")
+    .select("enabled")
+    .eq("source", "wich");
+  if (error) throw Error("[wich] source setting unavailable");
+  return data?.[0]?.enabled === true;
+}
+
 export async function collectWich(
   db: SupabaseClient,
   date: string,
   dryRun: boolean,
 ) {
+  if (!(await wichEnabled(db))) return "disabled";
   if (!dryRun && (await storedWich(db, date))) return "cached";
   const rows = await fetchWich(date);
   if (!rows) return "stale";

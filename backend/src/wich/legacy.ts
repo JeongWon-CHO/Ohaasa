@@ -1,7 +1,7 @@
 import "dotenv/config";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createAdminClient } from "../db/supabase";
-import { collectWich, storedWich } from "./pipeline";
+import { collectWich, storedWich, wichEnabled } from "./pipeline";
 
 export function options(args: string[], now = Date.now()) {
   const index = args.indexOf("--date");
@@ -31,6 +31,7 @@ export async function legacy(
   opts: ReturnType<typeof options>,
 ) {
   const { date, future, dry, status } = opts;
+  if (!status && !(await wichEnabled(db))) throw Error("WICH disabled");
   async function read(table: string, columns: string) {
     const { data, error } = await db
       .from(table)

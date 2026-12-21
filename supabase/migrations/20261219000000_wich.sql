@@ -30,17 +30,18 @@ create table public.horoscope_sources (
   show_lucky_item boolean not null default false,
   show_scores boolean not null default false check (not show_scores or score_max is not null),
   show_in_picker boolean not null default true,
-  sort_order integer not null
+  sort_order integer not null,
+  enabled boolean not null default false
 );
 insert into public.horoscope_sources values
-  ('ohaasa','오하아사','standard',null,false,true,false,true,1),
-  ('gogo','고고별자리','standard',6,true,true,true,true,2),
-  ('mezamashi','메자마시','mezamashi',null,false,false,false,true,3),
-  ('wich','WICH','standard',5,true,true,true,true,4);
+  ('ohaasa','오하아사','standard',null,false,true,false,true,1,true),
+  ('gogo','고고별자리','standard',6,true,true,true,true,2,true),
+  ('mezamashi','메자마시','mezamashi',null,false,false,false,true,3,true),
+  ('wich','WICH','standard',5,true,true,true,true,4,false);
 alter table public.horoscope_sources enable row level security;
 revoke all on public.horoscope_sources from public, anon, authenticated, service_role;
 grant select on public.horoscope_sources to anon, authenticated, service_role;
-create policy read_sources on public.horoscope_sources for select using (true);
+create policy read_sources on public.horoscope_sources for select using (enabled);
 
 -- One immutable decision per date, shared across concurrent notification batches.
 create table public.daily_horoscope_sources (
@@ -55,7 +56,7 @@ grant select on public.wich_horoscopes, public.daily_horoscope_sources to anon, 
 grant insert,update on public.wich_horoscopes to service_role;
 grant insert on public.daily_horoscope_sources to service_role;
 create policy read_wich on public.wich_horoscopes for select
-  using (date <= (now() at time zone 'Asia/Tokyo')::date);
+  using (date <= (now() at time zone 'Asia/Tokyo')::date and exists (select 1 from public.horoscope_sources where source='wich' and enabled));
 create policy read_daily_source on public.daily_horoscope_sources for select using (date <= (now() at time zone 'Asia/Tokyo')::date);
 
 create view public.resolved_horoscopes_v2 with (security_invoker = true) as
@@ -85,6 +86,7 @@ with candidates as (
     t.lucky_color, t.lucky_color_ko, t.lucky_item, t.lucky_item_ko,
     t.money_score, t.love_score, t.work_score, null, null::jsonb
   from public.wich_horoscopes t
+  where exists (select 1 from public.horoscope_sources where source='wich' and enabled)
 ), complete as (
   select date, source
   from candidates
@@ -103,7 +105,7 @@ with candidates as (
   order by c.date, case c.source when 'wich' then 2 when 'mezamashi' then 1 else 0 end
 )
 select c.*, d.date is not null as source_pinned,
-  to_jsonb(cfg) - 'source' - 'sort_order' - 'show_in_picker' as source_config
+  to_jsonb(cfg) - 'source' - 'sort_order' - 'show_in_picker' - 'enabled' as source_config
 from candidates c join selected s using (date, source)
 left join public.daily_horoscope_sources d on d.date=c.date
 left join public.horoscope_sources cfg on cfg.source=c.source;
@@ -137,9 +139,9 @@ with broadcasts as (
     g.money_score,g.love_score,g.work_score,g.health_score,null::jsonb
   from public.gogo_horoscopes g
 )
-select b.*, to_jsonb(cfg) - 'source' - 'sort_order' - 'show_in_picker' as source_config
+select b.*, to_jsonb(cfg) - 'source' - 'sort_order' - 'show_in_picker' - 'enabled' as source_config
 from broadcasts b join public.horoscope_sources cfg using (source)
-where cfg.show_in_picker and b.date <= (now() at time zone 'Asia/Tokyo')::date;
+where cfg.enabled and cfg.show_in_picker and b.date <= (now() at time zone 'Asia/Tokyo')::date;
 
 revoke all on public.resolved_horoscopes_v2, public.broadcast_horoscopes_v2 from public, anon, authenticated, service_role;
 grant select on public.resolved_horoscopes_v2, public.broadcast_horoscopes_v2 to anon, authenticated, service_role;
@@ -183,8 +185,8 @@ begin
     where date=p_date and nullif(btrim(advice_ko),'') is not null
     group by date,source having count(*)=12
     on conflict (date) do nothing;
-  -- Re-read the winner after any concurrent insert has committed.
-  return query select * from public.resolved_horoscopes_v2 where date=p_date;
+  -- A concurrent crawl may have supplied the first rows after an empty INSERT.
+  return query select * from public.resolved_horoscopes_v2 where date=p_date and source_pinned;
 end;
 $$;
 revoke all on function public.pin_daily_horoscope(date) from public, anon, authenticated;

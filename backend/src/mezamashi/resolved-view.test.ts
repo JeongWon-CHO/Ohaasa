@@ -89,10 +89,17 @@ beforeAll(async () => {
       ),
     );
   }
+  expect(
+    (
+      await db.query(
+        "select enabled from horoscope_sources where source='wich'",
+      )
+    ).rows,
+  ).toEqual([{ enabled: false }]);
 }, 30_000);
 beforeEach(async () => {
   await db.exec(
-    "reset role; truncate public.horoscopes, public.mezamashi_horoscopes, public.gogo_horoscopes, public.wich_horoscopes, public.daily_horoscope_sources, public.legacy_wich_dates;",
+    "reset role; update horoscope_sources set enabled=true where source='wich'; truncate public.horoscopes, public.mezamashi_horoscopes, public.gogo_horoscopes, public.wich_horoscopes, public.daily_horoscope_sources, public.legacy_wich_dates;",
   );
 });
 afterAll(async () => {
@@ -429,4 +436,49 @@ it("does not activate incomplete WICH or replace a normal selection", async () =
   expect((await db.query("select * from legacy_wich_dates")).rows).toHaveLength(
     0,
   );
+});
+
+it("does not return an unpinned source arriving between the insert and re-read", async () => {
+  // Force the same visibility change as a concurrent commit between RPC statements.
+  await db.exec(`create function late_rows() returns trigger language plpgsql as $$
+    begin
+      insert into public.horoscopes(date,source,zodiac_sign,zodiac_name,rank,advice,advice_ko)
+      select '2026-12-21','ohaasa',sign,sign,i,'text','번역'
+      from unnest(array['${signs.join("','")}']) with ordinality as a(sign,i)
+      on conflict do nothing;
+      return null;
+    end; $$;
+    create trigger late_rows after insert on daily_horoscope_sources
+    for each statement execute function late_rows();`);
+  try {
+    const pin = () =>
+      db.query("select source_pinned from pin_daily_horoscope('2026-12-21')");
+    expect((await pin()).rows).toHaveLength(0);
+    expect((await pin()).rows).toEqual(Array(12).fill({ source_pinned: true }));
+  } finally {
+    await db.exec(
+      "drop trigger late_rows on daily_horoscope_sources; drop function late_rows()",
+    );
+  }
+});
+
+it("hides disabled WICH from the picker, resolution and manual activation", async () => {
+  const day = await kstDay();
+  await insertWich(day);
+  await db.exec(
+    "update horoscope_sources set enabled=false where source='wich'; set role anon",
+  );
+  expect(await selected(day, true)).toHaveLength(0);
+  expect(
+    (await db.query("select * from horoscope_sources where source='wich'"))
+      .rows,
+  ).toHaveLength(0);
+  expect(
+    (await db.query("select * from broadcast_horoscopes_v2")).rows,
+  ).toHaveLength(0);
+  await db.exec("reset role;set role service_role");
+  expect(
+    (await db.query("select * from pin_daily_horoscope($1)", [day])).rows,
+  ).toHaveLength(0);
+  await expect(activate(day)).rejects.toThrow(/disabled/);
 });

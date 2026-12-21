@@ -3,7 +3,11 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { legacy, options } from "./legacy";
 import { collectWich, storedWich } from "./pipeline";
 
-vi.mock("./pipeline", () => ({ collectWich: vi.fn(), storedWich: vi.fn() }));
+vi.mock("./pipeline", () => ({
+  collectWich: vi.fn(),
+  storedWich: vi.fn(),
+  wichEnabled: async () => true,
+}));
 const now = Date.parse("2026-12-26T23:55:00+09:00");
 const date = "2026-12-26";
 const opts = options(["--date", date], now);

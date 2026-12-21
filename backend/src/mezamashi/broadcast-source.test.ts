@@ -202,3 +202,41 @@ it("validates new-source cache rows without a fixed source list", () => {
     ),
   ).toBe(false);
 });
+
+it.each(["ohaasa", "gogo", "mezamashi"])(
+  "restores %s presentation only for a V1 offline cache",
+  async (source) => {
+    const presentation = moduleAt("lib/horoscopePresentation.ts");
+    const { readLastBroadcast } = moduleAt("lib/lastBroadcast.ts", {
+      "./broadcastHoroscopes": service,
+    });
+    const oldRows = rows("2026-12-20", source).map((row) => ({
+      ...row,
+      lucky_color: "파랑",
+      lucky_item: "책",
+      mezamashi: source === "mezamashi" ? {} : null,
+    }));
+    const read = vi.fn(async (key: string) =>
+      key.endsWith(":v1") ? JSON.stringify(oldRows) : null,
+    );
+    const [first] = await readLastBroadcast(read);
+    expect(presentation.sourceLabel(first.source_config)).toBe(
+      source === "gogo"
+        ? "고고별자리"
+        : source === "ohaasa"
+          ? "오하아사"
+          : "메자마시",
+    );
+    expect(presentation.usesMezamashi(first)).toBe(source === "mezamashi");
+    if (source !== "mezamashi")
+      expect(presentation.standardInfo(first)).toEqual({
+        luckyColor: source === "gogo" ? "파랑" : null,
+        luckyItem: "책",
+        scale: source === "gogo" ? 6 : 0,
+      });
+    const current = await readLastBroadcast(async () =>
+      JSON.stringify(oldRows),
+    );
+    expect(current[0].source_config).toBeUndefined();
+  },
+);

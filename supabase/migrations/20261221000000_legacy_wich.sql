@@ -42,6 +42,9 @@ begin
   if p_date is null or p_date not in (today, today + 1) then
     raise exception 'legacy date must be today or tomorrow';
   end if;
+  if not exists (select 1 from public.horoscope_sources where source='wich' and enabled) then
+    raise exception 'WICH disabled';
+  end if;
   perform pg_catalog.pg_advisory_xact_lock(20261219, p_date - date '2000-01-01');
   select source into winner from public.resolved_horoscopes_v2 where date=p_date limit 1;
   if winner <> 'wich' or exists (

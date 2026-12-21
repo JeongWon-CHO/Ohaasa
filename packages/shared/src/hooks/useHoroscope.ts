@@ -1,3 +1,4 @@
+import { LAST_BROADCAST, readLastBroadcast } from "../lib/lastBroadcast";
 import { sourceLabel } from "../lib/horoscopePresentation";
 import { completeBroadcast } from "../lib/broadcastHoroscopes";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -30,18 +31,6 @@ export function formatBroadcastDate(
 }
 
 let lastSaved: Horoscope[] | undefined;
-const LAST_BROADCAST = "ohaasa:last-broadcast:v2";
-
-async function readLastBroadcast(): Promise<Horoscope[] | null> {
-  try {
-    const raw = (await AsyncStorage.getItem(LAST_BROADCAST)) ??
-      await AsyncStorage.getItem("ohaasa:last-broadcast:v1");
-    const rows = raw && JSON.parse(raw);
-    return completeBroadcast(rows) ? rows : null;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * 명시 컬럼. `select('*')`는 앱이 안 읽는 `id`·`created_at`까지 12행 분량을 끌고 온다.
@@ -167,7 +156,7 @@ export function useAllHoroscopes(
 
       // 저장된 최신 방송은 날짜를 직접 선택한 화면에 사용하지 않는다.
       const hit = cacheHit(targetDate);
-      const fallback = hit || targetDate ? null : readLastBroadcast();
+      const fallback = hit || targetDate ? null : readLastBroadcast(key => AsyncStorage.getItem(key));
       let settled = false;
       let pending = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
