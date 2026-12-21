@@ -406,6 +406,18 @@ test('불완전한 백업 · 재사용한 출력 폴더는 SQL을 만들기 전�
     const legacy = await dropTables('legacy', ['gogo_horoscopes', 'mezamashi_horoscopes', 'community_bans', 'community_moderation_events'], { keepVersion: false });
     execFileSync('python3', ['-I', converter, legacy, join(dir, 'out-legacy')], { stdio: 'pipe' });
 
+    const old = await dropTables('old13', [], { keepVersion: false });
+    convert(old);
+    const path = join(old, 'manifest.json');
+    const manifest = JSON.parse(await readFile(path, 'utf8'));
+    await writeFile(path, JSON.stringify({ ...manifest, version: 2 }));
+    const target = await freshDb();
+    try {
+      assertVerified(await apply(target, convert(old)));
+    } finally {
+      await target.close();
+    }
+
     // 비어 있으면 안 되는 테이블이 0행이다.
     const emptyCore = join(dir, 'empty-core');
     execFileSync('cp', ['-R', backupDir, emptyCore]);
@@ -828,21 +840,12 @@ test('WICH 설정은 missing에서 유지하고 overwrite에서 복구하며 고
   });
 });
 
-test('WICH 스키마 일부 누락은 실패하고 배포 전에는 기존 13개를 v2로 백업한다', async () => {
+test('WICH 테이블이 일부 또는 전부 누락되면 백업을 거부한다', async () => {
   await withBackup(async ({ source, dir }) => {
     await source.exec('alter table legacy_wich_dates rename to hidden_dates');
-    await assert.rejects(dump(source, join(dir, 'partial')), /WICH 스키마 일부 누락/);
+    await assert.rejects(dump(source, join(dir, 'partial')), /백업 테이블 누락/);
     for (const table of WICH.slice(0, 3)) await source.exec(`alter table ${table} rename to hidden_${table}`);
-    const old = await dump(source, join(dir, 'old'));
-    const manifest = JSON.parse(await readFile(join(old, 'manifest.json'), 'utf8'));
-    assert.equal(manifest.version, 2);
-    assert.equal(manifest.tables.length, 13);
-    const target = await freshDb();
-    try {
-      assertVerified(await apply(target, convert(old)));
-    } finally {
-      await target.close();
-    }
+    await assert.rejects(dump(source, join(dir, 'old')), /백업 테이블 누락/);
   });
 });
 
@@ -858,5 +861,33 @@ test('WICH 순위 충돌은 missing에서 건너뛰고 overwrite에서 순위 �
       [JSON.stringify({ ...second, rank: 1 })]);
     await apply(source, convert(backupDir, ['wich_horoscopes'], 'overwrite'));
     assert.deepEqual((await snapshot(source)).wich_horoscopes, before.wich_horoscopes);
+  });
+});
+
+test('불완전한 운세에 출처를 고정하면 전체 및 고정 이력 단독 복원 모두 롤백한다', async () => {
+  await withBackup(async ({ source, backupDir }) => {
+    await source.exec(`delete from daily_horoscope_sources;
+      delete from legacy_wich_dates;
+      delete from wich_horoscopes where rank=2;
+      update wich_horoscopes set rank=2 where rank=1;`);
+    const before = await snapshot(source);
+    const triggers = await triggerStates(source);
+    for (const only of [undefined, ['daily_horoscope_sources']]) {
+      await assert.rejects(source.exec(await restoreSql(convert(backupDir, only))), /RESTORE_CHECK_FAILED: pinned_horoscope/);
+      await source.exec('rollback');
+      assert.deepEqual(await snapshot(source), before);
+      assert.deepEqual(await triggerStates(source), triggers);
+    }
+  });
+});
+
+test('overwrite 후 WICH 순위 중복이 남으면 데이터와 트리거 변경을 롤백한다', async () => {
+  await withBackup(async ({ source, backupDir, before }) => {
+    const triggers = await triggerStates(source);
+    await rewriteJsonl(backupDir, 'wich_horoscopes', rows => rows.map(row => ({ ...row, rank: 1 })));
+    await assert.rejects(source.exec(await restoreSql(convert(backupDir, WICH, 'overwrite'))), /duplicate key/);
+    await source.exec('rollback');
+    assert.deepEqual(await snapshot(source), before);
+    assert.deepEqual(await triggerStates(source), triggers);
   });
 });

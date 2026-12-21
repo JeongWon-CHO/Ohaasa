@@ -52,7 +52,7 @@ BASE_TABLES = [
 
 # 비어 있으면 백업이 잘못된 것으로 보는 테이블. 나머지는 0행도 정상이다
 # (아직 신고나 공감이 한 건도 없을 수 있다).
-MUST_HAVE_ROWS = {"horoscopes", "user_devices"}
+MUST_HAVE_ROWS = {"horoscopes", "user_devices", "horoscope_sources"}
 
 
 def fetch_page(base: str, key: str, table: str, order: str, offset: int) -> list:
@@ -137,36 +137,33 @@ def main() -> None:
     notification_columns = set(schema.get("notification_log", {}).get("properties", {}))
     if not notification_columns:
         raise SystemExit("::error::notification_log 스키마가 없습니다.")
-    required = {name for name, _ in WICH_TABLES}
-    available = required.intersection(schema)
-    if available and available != required:
-        raise SystemExit(f"::error::WICH 스키마 일부 누락: {sorted(required - available)}")
-    if not available:
-        print("::warning::WICH 테이블 4개가 보이지 않아 v2 백업을 생성합니다.")
     notification_order = (
         "date,notification_type,scheduled_time"
         if {"notification_type", "scheduled_time"}.issubset(notification_columns)
         else "date"
     )
     tables = [
-        *(WICH_TABLES if available else []),
+        *WICH_TABLES,
         BASE_TABLES[0],
         BASE_TABLES[1],
         ("notification_log", notification_order),
         *BASE_TABLES[2:],
     ]
 
+    missing = sorted({name for name, _ in tables} - schema.keys())
+    if missing:
+        raise SystemExit(f"::error::백업 테이블 누락: {', '.join(missing)}")
+
     for table, order in tables:
         n = dump_table(base, key, table, order, outdir)
         counts[table] = n
         print(f"  {table:<32} {n:>6} rows")
 
-    required_rows = MUST_HAVE_ROWS | ({"horoscope_sources"} if available else set())
-    empty = sorted(t for t in required_rows if counts.get(t, 0) == 0)
+    empty = sorted(t for t in MUST_HAVE_ROWS if counts.get(t, 0) == 0)
     if empty:
         raise SystemExit(f"::error::비어 있으면 안 되는 테이블이 0행입니다: {', '.join(empty)}")
 
-    manifest = {"version": 3 if available else 2, "counts": counts, "page_size": PAGE, "tables": [t for t, _ in tables]}
+    manifest = {"version": 3, "counts": counts, "page_size": PAGE, "tables": [t for t, _ in tables]}
     with open(os.path.join(outdir, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
 

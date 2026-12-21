@@ -114,6 +114,7 @@ def expired_event(row: dict, now) -> bool:
 # 이번 복원이 넣거나 바꾼 행을 모은다. 파생 상태 보정과 검사는 이 범위에서만 한다.
 #   테이블 → (모을 임시 테이블, 반환할 컬럼, 새로 넣은 행인지 기록할지)
 AFFECTS = {
+    "daily_horoscope_sources": ("_affected_pins", "date", False),
     "question_answers": ("_affected_answers", "id", True),
     "question_answer_likes": ("_affected_answers", "answer_id", False),
     "question_answer_reports": ("_affected_answers", "answer_id", False),
@@ -128,6 +129,7 @@ drop table if exists pg_temp._restore_summary;
 create temp table _restore_summary (item text, backup_rows int, written int);
 create temp table _affected_answers (id uuid, inserted boolean) on commit drop;
 create temp table _affected_replies (id uuid, inserted boolean) on commit drop;
+create temp table _affected_pins (id date primary key, inserted boolean) on commit drop;
 create temp table _affected_bans (id text, inserted boolean) on commit drop;"""
 
 # SQL 문장 하나에 넣는 행 수.
@@ -497,6 +499,24 @@ def main() -> None:
     if "wich_horoscopes" in names:
         # 지연된 순위 검사를 마쳐야 ALTER TABLE로 트리거 상태를 복구할 수 있다.
         body.append("set constraints all immediate;")
+    if "daily_horoscope_sources" in names:
+        # RETURNING으로 기록한 날짜만 실제 발송 뷰에서 검사한다.
+        body.append("""
+do $check_pins$
+begin
+  if exists (
+    select p.id
+    from _affected_pins p
+    left join public.daily_horoscope_sources d on d.date = p.id
+    left join public.resolved_horoscopes_v2 v
+      on v.date = p.id and v.source = d.source and v.source_pinned
+    group by p.id
+    having count(v.zodiac_sign) <> 12 or count(distinct v.zodiac_sign) <> 12
+  ) then
+    raise exception 'RESTORE_CHECK_FAILED: pinned_horoscope';
+  end if;
+end;
+$check_pins$;""")
     for table in guarded:
         body += triggers_restore(table)
     body += summary_sql()
