@@ -55,8 +55,17 @@ revoke all on public.wich_horoscopes, public.daily_horoscope_sources from public
 grant select on public.wich_horoscopes, public.daily_horoscope_sources to anon, authenticated, service_role;
 grant insert,update on public.wich_horoscopes to service_role;
 grant insert on public.daily_horoscope_sources to service_role;
+-- Keep display metadata for pinned days even after collection stops.
+create policy read_pinned_wich_config on public.horoscope_sources for select
+  using (source='wich' and exists (
+    select 1 from public.daily_horoscope_sources d where d.source='wich'
+  ));
 create policy read_wich on public.wich_horoscopes for select
-  using (date <= (now() at time zone 'Asia/Tokyo')::date and exists (select 1 from public.horoscope_sources where source='wich' and enabled));
+  using (date <= (now() at time zone 'Asia/Tokyo')::date and (
+    exists (select 1 from public.horoscope_sources where source='wich' and enabled)
+    or exists (select 1 from public.daily_horoscope_sources d
+               where d.date=wich_horoscopes.date and d.source='wich')
+  ));
 create policy read_daily_source on public.daily_horoscope_sources for select using (date <= (now() at time zone 'Asia/Tokyo')::date);
 
 create view public.resolved_horoscopes_v2 with (security_invoker = true) as
@@ -87,6 +96,8 @@ with candidates as (
     t.money_score, t.love_score, t.work_score, null, null::jsonb
   from public.wich_horoscopes t
   where exists (select 1 from public.horoscope_sources where source='wich' and enabled)
+     or exists (select 1 from public.daily_horoscope_sources d
+                where d.date=t.date and d.source='wich')
 ), complete as (
   select date, source
   from candidates

@@ -231,6 +231,24 @@ Resources:
           MaximumEventAgeInSeconds: 1800
           MaximumRetryAttempts: 2
 
+  WichCollectionFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: WICH collection failed or no current horoscope was available
+      Namespace: Ohaasa/Crawler
+      MetricName: WichCollectionFailure
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref CrawlerFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertTopic
+
   CrawlFailureAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:

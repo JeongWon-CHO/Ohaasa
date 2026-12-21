@@ -48,7 +48,7 @@ CI가 대신 실행하지 않는다. `supabase db push` 또는 대시보드 SQL 
 
 ## WICH 대체 운세
 
-- horoscope_sources.enabled의 WICH 초기값은 false다. 비활성화하면 기존 WICH 행도 공개 조회와 V2 선택에서 제외되므로 WICH로 출처를 고정한 날에는 후속 발송에 영향을 준다. 이미 내려받은 앱 캐시는 즉시 회수되지 않는다.
+- horoscope_sources.enabled의 WICH 초기값은 false다. 비활성화하면 신규 수집·선택과 방송 목록 노출을 중단한다. WICH로 고정된 날짜의 행과 표시 설정은 RLS와 V2에서 계속 허용해 기존 운세 조회 및 후속 발송을 유지한다. 수동 등록만으로는 고정되지 않는다. 이미 내려받은 앱 캐시는 즉시 회수되지 않는다.
 
 - 20261219000000_wich.sql은 날짜별 출처를 daily_horoscope_sources에 기록한다. service_role 전용 pin_daily_horoscope가 첫 실발송 배치의 선택을 고정한다.
 - 운영 순서는 DB(V2 뷰와 별도 호환 마이그레이션) → 양 앱 새 출처 지원 → Edge Function → AWS 수집기·발송기다. 구버전 앱은 낯선 출처에 undefined를 표시하고 영속 캐시 저장을 건너뛰므로 호환성과 번역·배포 허락을 확인한 뒤 수집을 활성화한다. 발송 도중에는 전환하지 않는다.

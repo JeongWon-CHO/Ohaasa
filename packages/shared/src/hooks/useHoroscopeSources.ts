@@ -12,6 +12,7 @@ async function load() {
   const { data, error } = await supabase
     .from("horoscope_sources")
     .select("source,source_label,show_in_picker")
+    .eq("enabled", true)
     .order("sort_order");
   if (error) throw error;
   cached = (data ?? []).filter((row) => isBroadcastSource(row.source));

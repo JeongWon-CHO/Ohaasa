@@ -482,3 +482,33 @@ it("hides disabled WICH from the picker, resolution and manual activation", asyn
   ).toHaveLength(0);
   await expect(activate(day)).rejects.toThrow(/disabled/);
 });
+
+it.each(["mezamashi", "wich"] as const)("keeps unregistered weekday V1 independent of a %s push", async source => {
+  const day = "2026-12-21";
+  if (source === "wich") await insertWich(day);
+  else await insert(source, day);
+  await db.exec("set role service_role");
+  const push = await db.query("select source from pin_daily_horoscope($1)", [day]);
+  expect(push.rows).toEqual(Array(12).fill({ source }));
+  await db.exec("set role anon");
+  expect(await selected(day)).toHaveLength(0);
+  expect(await selected(day, true)).toHaveLength(12);
+});
+
+it("keeps only pinned WICH visible and identical for later batches after disabling", async () => {
+  const day = "2026-12-20";
+  await insertWich(day);
+  await insertWich("2026-12-19");
+  await db.query("insert into legacy_wich_dates(date) values ($1)", [day]);
+  const pin = () => db.query("select * from pin_daily_horoscope($1) order by rank", [day]);
+  await db.exec("set role service_role");
+  const first = await pin();
+  expect(first.rows).toHaveLength(12);
+  await db.exec("reset role; update horoscope_sources set enabled=false where source='wich'; set role anon");
+  expect(await selected(day)).toHaveLength(12);
+  expect((await db.query("select * from resolved_horoscopes_v2 order by rank")).rows).toEqual(first.rows);
+  expect((await db.query("select * from wich_horoscopes")).rows).toHaveLength(12);
+  expect((await db.query("select * from broadcast_horoscopes_v2")).rows).toHaveLength(0);
+  await db.exec("reset role; set role service_role");
+  expect((await pin()).rows).toEqual(first.rows);
+});

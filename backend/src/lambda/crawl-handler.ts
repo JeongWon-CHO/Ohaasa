@@ -32,6 +32,22 @@ export async function handler(
   ]);
   if (main.status === "rejected") console.warn("[crawl] main failed");
   console.info("[wich]", wich.status === "fulfilled" ? wich.value : "failed");
+  // CloudWatch Embedded Metric Format, separate from the workflow result.
+  if (!dryRun && (wich.status === "rejected" || wich.value === "stale")) {
+    console.log(JSON.stringify({
+      _aws: {
+        Timestamp: Date.now(),
+        CloudWatchMetrics: [{
+          Namespace: "Ohaasa/Crawler",
+          Dimensions: [["FunctionName"]],
+          Metrics: [{ Name: "WichCollectionFailure", Unit: "Count" }],
+        }],
+      },
+      FunctionName: process.env.AWS_LAMBDA_FUNCTION_NAME ?? "local",
+      WichCollectionFailure: 1,
+      reason: wich.status === "rejected" ? "failed" : "stale",
+    }));
+  }
   if (dryRun) {
     const primary = main.status === "fulfilled" && main.value;
     const fallback = wich.status === "fulfilled" && wich.value === "dry_run";
