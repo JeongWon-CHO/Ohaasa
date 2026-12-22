@@ -40,7 +40,7 @@ export function useReplyDrafts(date: string) {
 
   const update = useCallback(
     (fn: (prev: Drafts) => Drafts) => {
-      setState(prev => fn(prev.date === date ? prev : empty(date)));
+      setState(prev => dropOrphanAuthors(fn(prev.date === date ? prev : empty(date))));
     },
     [date],
   );
@@ -154,4 +154,13 @@ function liveOnly(edits: ReadonlyMap<string, ReplyEdit>): ReadonlyMap<string, Re
   if (edits.size === 0) return edits;
   const live = new Map([...edits].filter(([, e]) => canEditByCreatedAt(e.createdAt)));
   return live.size === edits.size ? edits : live;
+}
+
+/** 초안도 수정도 남지 않은 답변의 작성자 기록은 지운다. 바뀐 게 없으면 같은 객체를 돌려준다. */
+function dropOrphanAuthors(state: Drafts): Drafts {
+  const orphan = [...state.authors.keys()].filter(id => !state.drafts.has(id) && !state.edits.has(id));
+  if (orphan.length === 0) return state;
+  const authors = new Map(state.authors);
+  for (const id of orphan) authors.delete(id);
+  return { ...state, authors };
 }

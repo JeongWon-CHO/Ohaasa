@@ -355,9 +355,11 @@ export async function fetchRepliesForAnswers(
     .order("created_at", { ascending: true })
     .limit(REPLY_FETCH_LIMIT);
 
+  // 실패를 빈 배열로 삼키면 호출부가 "답글이 없다"로 받아들여, 지워지지 않은 내 답글의
+  // 수정 초안까지 정리해 버린다. 실패는 던져서 직전 결과를 유지하게 한다.
   if (error) {
     console.warn("[supabase] fetchRepliesForAnswers failed:", error.message);
-    return [];
+    throw error;
   }
 
   const rows = (data ?? []) as unknown as PublicReply[];
@@ -445,9 +447,10 @@ export async function fetchMyReplyIds(
     .eq("device_id", deviceId)
     .in("answer_id", answerIds);
 
+  // fetchRepliesForAnswers와 같은 이유로 실패를 던진다 — 빈 Map은 "내 답글이 지워졌다"로 읽힌다.
   if (error) {
     console.warn("[supabase] fetchMyReplyIds failed:", error.message);
-    return new Map();
+    throw error;
   }
 
   return new Map(

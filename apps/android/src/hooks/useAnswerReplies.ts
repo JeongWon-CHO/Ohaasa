@@ -109,10 +109,19 @@ export function useAnswerReplies(
     setFetchedFor(null);
 
     (async () => {
-      const [list, mine] = await Promise.all([
-        fetchRepliesForAnswers(ids),
-        fetchMyReplyIds(ids, deviceId),
-      ]);
+      let list: PublicReply[];
+      let mine: Map<string, string>;
+      try {
+        [list, mine] = await Promise.all([
+          fetchRepliesForAnswers(ids),
+          fetchMyReplyIds(ids, deviceId),
+        ]);
+      } catch {
+        // 실패하면 직전 답글을 그대로 두고 fetchedFor는 비워 둔다 — 빈 결과로 바꾸면
+        // 배지가 0이 되고, 화면은 내 답글이 지워진 것으로 보고 수정 초안을 정리한다.
+        if (!cancelled) setLoading(false);
+        return;
+      }
       if (cancelled) return;
       setReplies(list);
       setMyReplyIdByAnswer(mine);

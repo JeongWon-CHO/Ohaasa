@@ -223,13 +223,17 @@ export function DailyQuestionView({
   // 끝난 조회 결과로만 판단한다 — 새로고침·범위 변경 중에 목록이 잠깐 비었다고 지우면 초안이 유실된다.
   useEffect(() => {
     // 서버에서 지워졌거나 숨겨진 답변. 전체 범위이고 잘리지 않은 결과에서만 "없다"를 믿는다.
+    // 내 답변은 빼고 본다 — 신고 누적으로 숨겨지면 공개 목록에서는 빠지지만 내 답변 카드와
+    // 그 스레드는 그대로 보인다(myAnswerId 조회는 hidden_at을 거르지 않는다).
     if (
       feedSnapshot?.date === questionDate &&
       feedSnapshot.scope === 'all' &&
       feedSnapshot.complete
     ) {
       for (const answerId of new Set([...replyDrafts.keys(), ...replyEdits.keys()])) {
-        if (!feedSnapshot.ids.has(answerId)) clearReplyDraft(answerId);
+        if (answerId !== myAnswerId && !feedSnapshot.ids.has(answerId)) {
+          clearReplyDraft(answerId);
+        }
       }
     }
     // 다른 기기에서 지웠거나 신고 누적으로 숨겨진 내 답글의 수정.
@@ -245,6 +249,7 @@ export function DailyQuestionView({
     }
   }, [
     feedSnapshot,
+    myAnswerId,
     questionDate,
     replyDrafts,
     replyEdits,
