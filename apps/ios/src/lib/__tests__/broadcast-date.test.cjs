@@ -248,4 +248,163 @@ for (const platform of ['ios', 'android']) {
     assert.equal(input().value, '');
     assert.equal(day, latest);
   });
+
+  test(platform + ' 답글 스레드를 접었다 펴도 초안과 방송일을 유지하고 성공하면 해제한다', async t => {
+    const { ReplyComposer } = load(src + 'components/daily-question/ReplyComposer.tsx', {
+      'react-native': { Platform: {}, Pressable: 'Pressable', Text: 'Text', TextInput: 'TextInput', View: 'View', StyleSheet: { create: s => s } },
+      '@/src/constants/design': { colors: {}, radius: {}, spacing: {} },
+    });
+    const { useReplyDrafts } = load('hooks/useReplyDrafts.ts', {});
+    let root, latest = '2026-12-21', day, resume, expanded = true, setExpanded;
+    const { HoroscopeDateProvider, useHoroscopeDateContext } = load('context/HoroscopeDateContext.tsx', {
+      'react-native': { AppState: { addEventListener: (_, cb) => { resume = cb; return { remove() {} }; } } },
+      '../lib/latestBroadcast': { resolveLatestDate: async () => latest, subscribeLatestDate: () => () => {} },
+      '../lib/broadcastRefresh': { nextBroadcastCheck: () => 60000 },
+      setTimeout: () => {},
+    });
+    const { useCommunityDate } = load('hooks/useCommunityDate.ts', {
+      '../context/HoroscopeDateContext': { useHoroscopeDateContext },
+    });
+    function Screen() {
+      const { date, setDraftDate } = useCommunityDate();
+      day = date;
+      return date && React.createElement(View, { key: date, date, setDraftDate });
+    }
+    function View({ date, setDraftDate }) {
+      const replyDrafts = useReplyDrafts(date);
+      const registerDraft = useCommunityDraftDate(date, replyDrafts.hasDrafts, setDraftDate);
+      const [open, setOpen] = React.useState(expanded);
+      setExpanded = setOpen;
+      return open && React.createElement(ReplyComposer, {
+        registerDraft, editing: false, submitting: false,
+        initialBody: replyDrafts.drafts.get('a1') ?? '',
+        onChangeBody: body => replyDrafts.setDraft('a1', body),
+        onSubmit: async () => true,
+      });
+    }
+    await React.act(async () => { root = renderer.create(React.createElement(HoroscopeDateProvider, null, React.createElement(Screen))); });
+    t.after(() => React.act(async () => root.unmount()));
+    const input = () => root.root.findByType('TextInput').props;
+    await React.act(async () => input().onChangeText('접기 전 답글'));
+    await React.act(async () => setExpanded(false));
+    assert.equal(root.root.findAllByType('TextInput').length, 0);
+    latest = '2026-12-22';
+    await React.act(async () => resume('active'));
+    assert.equal(day, '2026-12-21');
+    await React.act(async () => setExpanded(true));
+    assert.equal(input().value, '접기 전 답글');
+    await React.act(() => root.root.findByType('Pressable').props.onPress());
+    assert.equal(input().value, '');
+    assert.equal(day, latest);
+  });
+
+  test(platform + ' 답글 수정 중 스레드를 접었다 펴도 수정 본문을 유지하고 기한이 지나면 버린다', async t => {
+    const rn = { Platform: {}, Pressable: 'Pressable', Text: 'Text', TextInput: 'TextInput', View: 'View', StyleSheet: { create: s => s } };
+    const { ReplyComposer } = load(src + 'components/daily-question/ReplyComposer.tsx', {
+      'react-native': rn, '@/src/constants/design': { colors: {}, radius: {}, spacing: {} },
+    });
+    let editable = true;
+    const { ReplyThread } = load(src + 'components/daily-question/ReplyThread.tsx', {
+      'react-native': rn,
+      '@/src/constants/design': { colors: {}, radius: {}, spacing: {} },
+      '@/src/components/daily-question/ReplyComposer': { ReplyComposer },
+      '@/src/components/daily-question/ReplyItem': { ReplyItem: 'ReplyItem' },
+      '@ohaasa/shared/lib/questionAnswers': { canEditByCreatedAt: () => editable },
+    });
+    const { useReplyDrafts } = load('hooks/useReplyDrafts.ts', {});
+    let root, latest = '2026-12-21', day, resume, setOpen;
+    const { HoroscopeDateProvider, useHoroscopeDateContext } = load('context/HoroscopeDateContext.tsx', {
+      'react-native': { AppState: { addEventListener: (_, cb) => { resume = cb; return { remove() {} }; } } },
+      '../lib/latestBroadcast': { resolveLatestDate: async () => latest, subscribeLatestDate: () => () => {} },
+      '../lib/broadcastRefresh': { nextBroadcastCheck: () => 60000 },
+      setTimeout: () => {},
+    });
+    const { useCommunityDate } = load('hooks/useCommunityDate.ts', {
+      '../context/HoroscopeDateContext': { useHoroscopeDateContext },
+    });
+    const reply = { id: 'r1', body: '원래 답글', created_at: '2026-12-21T00:00:00Z', author_hash: 'h' };
+    function Screen() {
+      const { date, setDraftDate } = useCommunityDate();
+      day = date;
+      return date && React.createElement(Feed, { key: date, date, setDraftDate });
+    }
+    function Feed({ date, setDraftDate }) {
+      const d = useReplyDrafts(date);
+      const registerDraft = useCommunityDraftDate(date, d.hasDrafts, setDraftDate);
+      const [open, set] = React.useState(true);
+      setOpen = set;
+      return open && React.createElement(ReplyThread, {
+        registerDraft, replies: [reply], likedReplyIds: new Set(), myReplyId: 'r1', canWrite: true,
+        draft: d.drafts.get('a1') ?? '', onChangeDraft: body => d.setDraft('a1', body),
+        edit: d.edits.get('a1') ?? null,
+        onStartEdit: r => d.startEdit('a1', r),
+        onChangeEdit: body => d.changeEdit('a1', body),
+        onEndEdit: () => d.endEdit('a1'),
+        onToggleLike() {}, onOpenModeration() {}, onRequestDelete() {},
+        onSave: async () => true,
+      });
+    }
+    await React.act(async () => { root = renderer.create(React.createElement(HoroscopeDateProvider, null, React.createElement(Screen))); });
+    t.after(() => React.act(async () => root.unmount()));
+    const inputs = () => root.root.findAllByType('TextInput');
+    assert.equal(inputs().length, 0);
+    await React.act(async () => root.root.findByType('ReplyItem').props.onEdit());
+    assert.equal(inputs()[0].props.value, '원래 답글');
+    await React.act(async () => inputs()[0].props.onChangeText('고친 답글'));
+    await React.act(async () => setOpen(false));
+    latest = '2026-12-22';
+    await React.act(async () => resume('active'));
+    assert.equal(day, '2026-12-21');
+    await React.act(async () => setOpen(true));
+    assert.equal(inputs()[0].props.value, '고친 답글');
+
+    editable = false;
+    await React.act(async () => setOpen(false));
+    await React.act(async () => setOpen(true));
+    assert.equal(inputs().length, 0);
+    assert.equal(day, latest);
+  });
+
+  test(platform + ' 답글 수정을 저장하면 수정 상태와 방송일을 해제한다', async t => {
+    const rn = { Platform: {}, Pressable: 'Pressable', Text: 'Text', TextInput: 'TextInput', View: 'View', StyleSheet: { create: s => s } };
+    const { ReplyComposer } = load(src + 'components/daily-question/ReplyComposer.tsx', {
+      'react-native': rn, '@/src/constants/design': { colors: {}, radius: {}, spacing: {} },
+    });
+    const { ReplyThread } = load(src + 'components/daily-question/ReplyThread.tsx', {
+      'react-native': rn,
+      '@/src/constants/design': { colors: {}, radius: {}, spacing: {} },
+      '@/src/components/daily-question/ReplyComposer': { ReplyComposer },
+      '@/src/components/daily-question/ReplyItem': { ReplyItem: 'ReplyItem' },
+      '@ohaasa/shared/lib/questionAnswers': { canEditByCreatedAt: () => true },
+    });
+    const { useReplyDrafts } = load('hooks/useReplyDrafts.ts', {});
+    const reply = { id: 'r1', body: '원래 답글', created_at: '2026-12-21T00:00:00Z', author_hash: 'h' };
+    let root, active = [], saved = false;
+    function Feed() {
+      const d = useReplyDrafts('2026-12-21');
+      active.push(d.hasDrafts);
+      return React.createElement(ReplyThread, {
+        registerDraft: () => () => {}, replies: [reply], likedReplyIds: new Set(), myReplyId: 'r1', canWrite: true,
+        draft: '', onChangeDraft() {},
+        edit: d.edits.get('a1') ?? null,
+        onStartEdit: r => d.startEdit('a1', r),
+        onChangeEdit: body => d.changeEdit('a1', body),
+        onEndEdit: () => d.endEdit('a1'),
+        onToggleLike() {}, onOpenModeration() {}, onRequestDelete() {},
+        onSave: async () => saved,
+      });
+    }
+    await React.act(async () => { root = renderer.create(React.createElement(Feed)); });
+    t.after(() => React.act(async () => root.unmount()));
+    await React.act(async () => root.root.findByType('ReplyItem').props.onEdit());
+    await React.act(async () => root.root.findByType('TextInput').props.onChangeText('고친 답글'));
+    const submit = () => root.root.findAllByType('Pressable').at(-1).props.onPress();
+    await React.act(submit);
+    assert.equal(root.root.findByType('TextInput').props.value, '고친 답글');
+    assert.equal(active.at(-1), true);
+    saved = true;
+    await React.act(submit);
+    assert.equal(root.root.findAllByType('TextInput').length, 0);
+    assert.equal(active.at(-1), false);
+  });
 }

@@ -24,6 +24,8 @@ interface ReplyComposerProps {
   /** 서버 준비 중처럼 작성 자체가 불가능한 상태 */
   disabled?: boolean;
   registerDraft: () => () => void;
+  /** 입력이 바뀔 때마다 호출한다. 화면이 초안을 보관해 언마운트 뒤에도 initialBody로 되돌려준다. */
+  onChangeBody?: (body: string) => void;
   onSubmit: (body: string) => Promise<boolean>;
   onCancelEdit?: () => void;
   /** 포커스 시 입력창 하단의 화면 좌표. 화면이 키보드 위로 스크롤을 올리는 데 쓴다. */
@@ -36,6 +38,7 @@ export function ReplyComposer({
   submitting,
   disabled = false,
   registerDraft,
+  onChangeBody,
   onSubmit,
   onCancelEdit,
   onFocusBottom,
@@ -47,6 +50,11 @@ export function ReplyComposer({
   useLayoutEffect(() => {
     if (active) return registerDraft();
   }, [active, registerDraft]);
+
+  function updateBody(text: string) {
+    setBody(text);
+    onChangeBody?.(text);
+  }
 
   const canSubmit = body.trim().length > 0 && !submitting && !disabled;
 
@@ -66,7 +74,7 @@ export function ReplyComposer({
   async function handleSubmit() {
     if (!canSubmit) return;
     const saved = await onSubmit(body.trim());
-    if (saved && !editing) setBody('');
+    if (saved && !editing) updateBody('');
   }
 
   return (
@@ -74,7 +82,7 @@ export function ReplyComposer({
       <TextInput
         ref={inputRef}
         value={body}
-        onChangeText={(text) => setBody(text.slice(0, MAX_LENGTH))}
+        onChangeText={(text) => updateBody(text.slice(0, MAX_LENGTH))}
         onFocus={handleFocus}
         placeholder="답글을 남겨보세요"
         placeholderTextColor={colors.textSoft}

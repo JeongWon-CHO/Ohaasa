@@ -1,4 +1,5 @@
 import { useCommunityDraftDate } from '@ohaasa/shared/hooks/useCommunityDraftDate';
+import { useReplyDrafts } from '@ohaasa/shared/hooks/useReplyDrafts';
 import { FinalHeader } from '@/src/components/final/FinalHeader';
 import { Feather } from '@expo/vector-icons';
 import { router } from 'expo-router';
@@ -112,9 +113,22 @@ export function DailyQuestionView({
     ? 'community'
     : 'answer';
 
+  // 답글 초안은 작성창이 아니라 화면이 들고 있는다 — 스레드를 접거나 피드를 새로 불러오면 작성창이 언마운트된다.
+  const {
+    drafts: replyDrafts,
+    edits: replyEdits,
+    setDraft: setReplyDraft,
+    startEdit: startReplyEdit,
+    changeEdit: changeReplyEdit,
+    endEdit: endReplyEdit,
+    endEditByReply,
+    clearDraft: clearReplyDraft,
+    hasDrafts: hasReplyDrafts,
+  } = useReplyDrafts(questionDate);
+
   const registerDraft = useCommunityDraftDate(
     questionDate,
-    isSaving || (step === 'answer' && (hasDraft || returnToCommunity)),
+    isSaving || hasReplyDrafts || (step === 'answer' && (hasDraft || returnToCommunity)),
     onDraftDateChange,
   );
 
@@ -275,6 +289,8 @@ export function DailyQuestionView({
         ? await report(target.id, reason)
         : await reportReply(target.id, reason);
     if (result.ok) {
+      // 신고한 답변은 피드에서 사라진다. 보이지 않는 초안이 방송일을 붙잡지 않게 버린다.
+      if (target.kind === 'answer') clearReplyDraft(target.id);
       showToast('신고했어요. 24시간 내에 검토할게요');
       return;
     }
@@ -293,8 +309,17 @@ export function DailyQuestionView({
     if (!moderationTarget) return;
     // 답변·답글이 같은 차단 Set(useAnswerFeed 소유)을 보므로 한 번 호출로 양쪽이 함께 사라진다.
     blockAuthor(moderationTarget.authorHash);
+    clearDraftsByAuthor(moderationTarget);
     setModerationTarget(null);
     showToast('차단했어요. 이 사용자의 글이 보이지 않아요');
+  }
+
+  // 차단한 작성자의 답변은 모두 사라지므로 거기 달던 답글 초안도 함께 버린다.
+  function clearDraftsByAuthor(target: ModerationTarget) {
+    if (target.kind === 'answer') clearReplyDraft(target.id);
+    for (const answer of answers) {
+      if (answer.author_hash === target.authorHash) clearReplyDraft(answer.id);
+    }
   }
 
   function handleToggleReplies(answerId: string) {
@@ -317,6 +342,7 @@ export function DailyQuestionView({
   ): Promise<boolean> {
     const ok = await saveReply(answerId, body);
     if (ok) {
+      clearReplyDraft(answerId);
       Keyboard.dismiss();
     } else {
       showToast('답글을 저장하지 못했어요. 잠시 후 다시 시도해 주세요');
@@ -330,6 +356,7 @@ export function DailyQuestionView({
     if (!replyId) return;
 
     const ok = await deleteReply(replyId);
+    if (ok) endEditByReply(replyId);
     showToast(
       ok
         ? '삭제했어요'
@@ -527,6 +554,12 @@ export function DailyQuestionView({
                                 thread: (
                                   <ReplyThread
                                     registerDraft={registerDraft}
+                                    draft={replyDrafts.get(myAnswerId) ?? ''}
+                                    onChangeDraft={(body) => setReplyDraft(myAnswerId, body)}
+                                    edit={replyEdits.get(myAnswerId) ?? null}
+                                    onStartEdit={(reply) => startReplyEdit(myAnswerId, reply)}
+                                    onChangeEdit={(body) => changeReplyEdit(myAnswerId, body)}
+                                    onEndEdit={() => endReplyEdit(myAnswerId)}
                                     replies={myReplies}
                                     likedReplyIds={likedReplyIds}
                                     myReplyId={myReplyToMyAnswer}
@@ -604,6 +637,12 @@ export function DailyQuestionView({
                             >
                               <ReplyThread
                                 registerDraft={registerDraft}
+                                draft={replyDrafts.get(answer.id) ?? ''}
+                                onChangeDraft={(body) => setReplyDraft(answer.id, body)}
+                                edit={replyEdits.get(answer.id) ?? null}
+                                onStartEdit={(reply) => startReplyEdit(answer.id, reply)}
+                                onChangeEdit={(body) => changeReplyEdit(answer.id, body)}
+                                onEndEdit={() => endReplyEdit(answer.id)}
                                 replies={replies}
                                 likedReplyIds={likedReplyIds}
                                 myReplyId={

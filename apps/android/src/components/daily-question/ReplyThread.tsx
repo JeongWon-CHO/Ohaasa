@@ -1,14 +1,23 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ReplyComposer } from '@/src/components/daily-question/ReplyComposer';
 import { ReplyItem } from '@/src/components/daily-question/ReplyItem';
 import { colors, spacing } from '@/src/constants/design';
 import { canEditByCreatedAt } from '@ohaasa/shared/lib/questionAnswers';
+import type { ReplyEdit } from '@ohaasa/shared/hooks/useReplyDrafts';
 import type { PublicReply } from '@ohaasa/shared/lib/supabase';
 
 interface ReplyThreadProps {
   registerDraft: () => () => void;
+  /** 화면이 보관한 새 답글 초안. 스레드가 접혔다 펴져도 이어 쓸 수 있게 한다. */
+  draft: string;
+  onChangeDraft: (body: string) => void;
+  /** 화면이 보관한 수정 상태. 접었다 펴도 수정 모드와 본문이 이어진다. */
+  edit: ReplyEdit | null;
+  onStartEdit: (reply: PublicReply) => void;
+  onChangeEdit: (body: string) => void;
+  onEndEdit: () => void;
   replies: PublicReply[];
   likedReplyIds: Set<string>;
   /** 이 답변에 남긴 내 답글 id. 자동 숨김돼 replies에 없을 수도 있다. */
@@ -25,6 +34,12 @@ interface ReplyThreadProps {
 
 export function ReplyThread({
   registerDraft,
+  draft,
+  onChangeDraft,
+  edit,
+  onStartEdit,
+  onChangeEdit,
+  onEndEdit,
   replies,
   likedReplyIds,
   myReplyId,
@@ -35,24 +50,34 @@ export function ReplyThread({
   onRequestDelete,
   onComposerFocusBottom,
 }: ReplyThreadProps) {
-  const [editingReplyId, setEditingReplyId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-
-  const editingReply = editingReplyId
-    ? replies.find((r) => r.id === editingReplyId)
-    : undefined;
-  // 내 답글이 이미 목록에 있으면 거기 수정·삭제 아이콘이 있으므로 작성창을 또 띄우지 않는다.
-  const showComposer = myReplyId === null || editingReplyId !== null;
   // 내 답글이 신고 임계값에 걸려 서버에서 숨겨진 상태. 작성창은 열어주지 않고(우회 작성 방지)
   // 삭제 경로만 남긴다 — 없으면 본인이 자기 글을 내릴 방법이 사라진다.
   const myReplyHidden =
     myReplyId !== null && !replies.some((r) => r.id === myReplyId);
 
+  // 보관해 둔 수정이 더는 유효하지 않으면 버린다 — 남겨두면 보이지 않는 초안이 방송일을 붙잡는다.
+  // 목록에 답글이 잠깐 없는 것(새로고침 중)만으로는 버리지 않는다. 숨김 판정은 같은 조회 결과끼리 비교한 값이다.
+  const activeEdit =
+    edit !== null &&
+    canWrite &&
+    !myReplyHidden &&
+    canEditByCreatedAt(edit.createdAt)
+      ? edit
+      : null;
+  const staleEdit = edit !== null && activeEdit === null;
+  useEffect(() => {
+    if (staleEdit) onEndEdit();
+  }, [staleEdit, onEndEdit]);
+  const editingReplyId = activeEdit?.replyId ?? null;
+  // 내 답글이 이미 목록에 있으면 거기 수정·삭제 아이콘이 있으므로 작성창을 또 띄우지 않는다.
+  const showComposer = myReplyId === null || editingReplyId !== null;
+
   async function handleSubmit(body: string) {
     setSubmitting(true);
     try {
       const ok = await onSave(body);
-      if (ok) setEditingReplyId(null);
+      if (ok && editingReplyId !== null) onEndEdit();
       return ok;
     } catch {
       return false;
@@ -78,7 +103,7 @@ export function ReplyThread({
               }
               onToggleLike={() => onToggleLike(reply.id)}
               onOpenModeration={() => onOpenModeration(reply)}
-              onEdit={() => setEditingReplyId(reply.id)}
+              onEdit={() => onStartEdit(reply)}
               onDelete={() => onRequestDelete(reply.id)}
             />
           ))}
@@ -112,12 +137,14 @@ export function ReplyThread({
           registerDraft={registerDraft}
           // 신규 작성 ↔ 수정을 오갈 때 초기값을 다시 넣으려면 리마운트가 필요하다.
           key={editingReplyId ?? 'new'}
-          initialBody={editingReply?.body ?? ''}
+          initialBody={activeEdit?.body ?? draft}
+          // 수정 본문과 새 답글 초안은 따로 보관한다.
+          onChangeBody={activeEdit ? onChangeEdit : onChangeDraft}
           editing={editingReplyId !== null}
           submitting={submitting}
           disabled={!canWrite}
           onSubmit={handleSubmit}
-          onCancelEdit={() => setEditingReplyId(null)}
+          onCancelEdit={onEndEdit}
           onFocusBottom={onComposerFocusBottom}
         />
       )}
