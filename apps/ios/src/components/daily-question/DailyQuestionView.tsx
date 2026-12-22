@@ -14,7 +14,7 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { FinalHeader } from '@/src/components/final/FinalHeader';
@@ -70,6 +70,7 @@ interface DailyQuestionViewProps {
    * 커뮤니티 탭도 같은 기준(HoroscopeDateContext.latestDate)을 넘겨야 피드가 안 쪼개진다.
    */
   date?: string;
+  onDraftDateChange?: (date: string | null) => void;
   /** 과거 글 수정 진입(기록 탭 "수정하기"). 저장하면 피드로 넘어가지 않고 화면을 닫는다. */
   editMode?: boolean;
   /**
@@ -97,6 +98,7 @@ interface DailyQuestionViewProps {
  */
 export function DailyQuestionView({
   date,
+  onDraftDateChange,
   editMode = false,
   chrome = 'stack',
 }: DailyQuestionViewProps) {
@@ -153,6 +155,11 @@ export function DailyQuestionView({
   const [step, setStep] = useState<Step>('answer');
   const [stepInitialized, setStepInitialized] = useState(false);
   const [returnToCommunity, setReturnToCommunity] = useState(false);
+
+  const keepDate = isSaving || (step === 'answer' && (returnToCommunity || form.body.length > 0));
+  useLayoutEffect(() => {
+    onDraftDateChange?.(keepDate ? questionDate : null);
+  }, [keepDate, questionDate, onDraftDateChange]);
 
   // 탭은 언마운트되지 않아 방송일 경계(KST 05:59)를 넘겨도 상태가 그대로 남는다 —
   // 어제 답을 썼다는 이유로 오늘 질문에서 피드가 먼저 열린다. 날짜가 바뀌면 처음부터 다시 판정한다.

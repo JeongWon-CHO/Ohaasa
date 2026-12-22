@@ -7,13 +7,14 @@ import {
 } from "react";
 import { AppState } from "react-native";
 
-import { resolveLatestDate } from "../lib/latestBroadcast";
+import { resolveLatestDate, subscribeLatestDate } from "../lib/latestBroadcast";
 import { nextBroadcastCheck } from "../lib/broadcastRefresh";
 
 type HoroscopeDateContextValue = {
   selectedDate: string | null; // null = 항상 최신 날짜 사용
   latestDate: string | null; // Supabase에서 조회한 최신 방송일
   latestDateLoading: boolean;
+  retryLatestDate: () => void;
   setSelectedDate: (date: string | null) => void;
   resetToLatestDate: () => void;
   isLatest: boolean; // selectedDate === null || selectedDate === latestDate
@@ -32,6 +33,14 @@ export function HoroscopeDateProvider({
   const [latestDate, setLatestDate] = useState<string | null>(null);
   const [latestDateLoading, setLatestDateLoading] = useState(true);
 
+  const [revision, setRevision] = useState(0);
+  const retryLatestDate = useCallback(() => {
+    setLatestDateLoading(true);
+    setRevision(value => value + 1);
+  }, []);
+
+  useEffect(() => subscribeLatestDate(setLatestDate), []);
+
   useEffect(() => {
     let isMounted = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -46,12 +55,10 @@ export function HoroscopeDateProvider({
       } finally {
         if (isMounted) {
           setLatestDateLoading(false);
-          if (!selectedDate) {
-            clearTimeout(timer);
-            timer = setTimeout(() => {
-              if (AppState.currentState === "active") void loadLatestDate();
-            }, nextBroadcastCheck(date));
-          }
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            if (AppState.currentState === "active") void loadLatestDate();
+          }, nextBroadcastCheck(date));
         }
       }
     }
@@ -64,7 +71,7 @@ export function HoroscopeDateProvider({
       subscription.remove();
       clearTimeout(timer);
     };
-  }, [selectedDate]);
+  }, [revision]);
 
   const setSelectedDate = useCallback((date: string | null) => {
     setSelectedDateState(date);
@@ -83,6 +90,7 @@ export function HoroscopeDateProvider({
         selectedDate,
         latestDate,
         latestDateLoading,
+        retryLatestDate,
         setSelectedDate,
         resetToLatestDate,
         isLatest,

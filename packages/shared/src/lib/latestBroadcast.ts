@@ -1,7 +1,15 @@
 import { supabase } from "./supabase";
 import { isBroadcastFresh } from "./broadcastRefresh";
 
-let latestDateCache: { date: string | null; at: number } | null = null;
+let latestDateCache: { date: string; at: number } | null = null;
+
+// 홈과 컨텍스트의 조회 시점이 달라도 새 방송일을 즉시 공유한다.
+const listeners = new Set<(date: string) => void>();
+
+export function subscribeLatestDate(listener: (date: string) => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
 
 let pending: Promise<string | null> | undefined;
 
@@ -31,6 +39,12 @@ async function fetchLatestDate(): Promise<string | null> {
   if (error) throw error;
 
   const date = (data as { date: string } | null)?.date ?? null;
-  latestDateCache = { date, at: Date.now() };
+  if (date) {
+    const changed = latestDateCache?.date !== date;
+    latestDateCache = { date, at: Date.now() };
+    if (changed) listeners.forEach(listener => listener(date));
+  } else {
+    latestDateCache = null;
+  }
   return date;
 }

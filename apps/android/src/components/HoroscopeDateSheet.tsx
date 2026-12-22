@@ -32,15 +32,10 @@ export function HoroscopeDateSheet({
   selectedDate,
   onSelect,
 }: HoroscopeDateSheetProps) {
-  const { dates, loading, error } = useAvailableHoroscopeDates();
+  const { dates, loading, error } = useAvailableHoroscopeDates(visible);
 
-  function isSelected(index: number, date: string): boolean {
-    if (selectedDate === null) return index === 0; // null = 최신 = 첫 항목
-    return date === selectedDate;
-  }
-
-  function handleSelect(date: string, index: number) {
-    onSelect(index === 0 ? null : date); // 첫 항목 선택 = 최신으로 리셋
+  function handleSelect(value: string | null) {
+    onSelect(value);
     onClose();
   }
 
@@ -61,8 +56,8 @@ export function HoroscopeDateSheet({
         </View>
       ) : (
         <View style={styles.list}>
-          {dates.map((date, index) => {
-            const selected = isSelected(index, date);
+          {dates.map(({ date, value }) => {
+            const selected = selectedDate === date || selectedDate === value;
             return (
               <Pressable
                 key={date}
@@ -71,12 +66,12 @@ export function HoroscopeDateSheet({
                   selected && styles.itemSelected,
                   pressed && styles.itemPressed,
                 ]}
-                onPress={() => handleSelect(date, index)}
+                onPress={() => handleSelect(value)}
                 accessibilityRole="button"
                 accessibilityState={{ selected }}
               >
                 <View style={styles.itemContent}>
-                  {index === 0 && (
+                  {value === null && (
                     <View style={styles.latestBadge}>
                       <Text style={styles.latestBadgeText}>최신</Text>
                     </View>

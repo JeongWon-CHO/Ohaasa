@@ -47,7 +47,7 @@
 ## 앱 규칙
 
 - **로컬 우선**: 공개/비공개 무관하게 `questionAnswers.ts`(AsyncStorage)가 source of truth. 공개일 때만 서버에 미러링.
-- **커뮤니티 날짜는 `latestDate`(방송일)**를 쓴다. 로컬 날짜를 쓰면 `unique(question_date, device_id)` 때문에 같은 날 피드가 둘로 갈라진다. Android는 작성 중이면 `draftDate`로 고정.
+- **커뮤니티 날짜는 `latestDate`(방송일)**를 쓴다. 로컬 날짜를 쓰면 `unique(question_date, device_id)` 때문에 같은 날 피드가 둘로 갈라진다. 두 앱의 커뮤니티 탭은 `useCommunityDate`에서 확인된 방송일이 없으면 재시도를 제공한다. 답변 작성·저장 중에는 `draftDate`를 유지하고 저장 또는 편집 취소 후 최신 방송일로 돌아간다.
 - 질문: `getQuestionByDate(date)` — day-of-year 기준 순환(반복 주기를 길게).
 - **별자리 없는 사용자는 공개 글 · 답글을 쓸 수 없다.** DB는 `zodiac_sign` NULL을 허용하지만(`20260919…`) 구버전 Android 보호용 임시 정책이다. "Android 1.8.0+ 보급 후 제거" 주석 참고.
 - 수정 기한: 비공개는 언제든, 공개는 **올린 날에만**(판정 기준은 `date`가 아니라 `createdAt`). 이후엔 삭제만.
