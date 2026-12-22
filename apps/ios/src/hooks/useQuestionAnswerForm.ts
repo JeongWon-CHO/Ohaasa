@@ -28,6 +28,7 @@ type Params = {
 
 type UseQuestionAnswerFormResult = {
   form: QuestionAnswerDraft;
+  hasDraft: boolean;
   setForm: React.Dispatch<React.SetStateAction<QuestionAnswerDraft>>;
   save: () => Promise<QuestionAnswer | null>;
   remove: () => Promise<boolean>;
@@ -122,5 +123,7 @@ export function useQuestionAnswerForm({
     return true;
   }, [date, existingAnswer]);
 
-  return { form, setForm, save, remove, isSaving, existingAnswer, isLoaded };
+  const hasDraft = form.body !== (existingAnswer?.body ?? '') ||
+    form.visibility !== (existingAnswer?.visibility ?? EMPTY_DRAFT.visibility);
+  return { form, setForm, hasDraft, save, remove, isSaving, existingAnswer, isLoaded };
 }

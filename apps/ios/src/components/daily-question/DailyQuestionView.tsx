@@ -1,3 +1,4 @@
+import { useCommunityDraftDate } from '@ohaasa/shared/hooks/useCommunityDraftDate';
 import { router } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
@@ -14,7 +15,7 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
-import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { FinalHeader } from '@/src/components/final/FinalHeader';
@@ -145,7 +146,7 @@ export function DailyQuestionView({
   const questionDate = date ?? todayLocalDate();
   const questionText = getQuestionByDate(questionDate);
 
-  const { form, setForm, save, remove, isSaving, existingAnswer, isLoaded } =
+  const { form, setForm, hasDraft, save, remove, isSaving, existingAnswer, isLoaded } =
     useQuestionAnswerForm({
       date: questionDate,
       zodiacSign: zodiacSign ?? null,
@@ -156,10 +157,11 @@ export function DailyQuestionView({
   const [stepInitialized, setStepInitialized] = useState(false);
   const [returnToCommunity, setReturnToCommunity] = useState(false);
 
-  const keepDate = isSaving || (step === 'answer' && (returnToCommunity || form.body.length > 0));
-  useLayoutEffect(() => {
-    onDraftDateChange?.(keepDate ? questionDate : null);
-  }, [keepDate, questionDate, onDraftDateChange]);
+  const registerDraft = useCommunityDraftDate(
+    questionDate,
+    isSaving || (step === 'answer' && (hasDraft || returnToCommunity)),
+    onDraftDateChange,
+  );
 
   // 탭은 언마운트되지 않아 방송일 경계(KST 05:59)를 넘겨도 상태가 그대로 남는다 —
   // 어제 답을 썼다는 이유로 오늘 질문에서 피드가 먼저 열린다. 날짜가 바뀌면 처음부터 다시 판정한다.
@@ -615,6 +617,7 @@ export function DailyQuestionView({
                                 onToggle: () => handleToggleReplies(myAnswerId),
                                 thread: (
                                   <ReplyThread
+                                    registerDraft={registerDraft}
                                     replies={myReplies}
                                     likedReplyIds={likedReplyIds}
                                     myReplyId={myReplyToMyAnswer}
@@ -694,6 +697,7 @@ export function DailyQuestionView({
                               }
                             >
                               <ReplyThread
+                                registerDraft={registerDraft}
                                 replies={replies}
                                 likedReplyIds={likedReplyIds}
                                 myReplyId={

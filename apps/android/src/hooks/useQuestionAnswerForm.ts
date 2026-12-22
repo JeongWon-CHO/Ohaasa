@@ -63,8 +63,7 @@ export function useQuestionAnswerForm({
   // 기록에서 수정·삭제한 값은 다시 읽되, 입력 중인 초안과는 분리한다.
   useFocusEffect(
     useCallback(() => {
-      // 편집 중 전체 삭제는 허용하고, 화면에 복귀할 때만 빈 초안을 버린다.
-      setDraft((current) => current?.body.trim() ? current : null);
+      // 본문이 비어 있어도 공개 설정을 변경한 초안은 유지한다.
       const version = ++readVersion.current;
       void getQuestionAnswer(date).then((answer) => {
         if (version !== readVersion.current) return;

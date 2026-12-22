@@ -1,3 +1,4 @@
+import { advanceLatestDate } from "../lib/latestBroadcast";
 import { useEffect, useState } from "react";
 
 import { useHoroscopeDateContext } from "../context/HoroscopeDateContext";
@@ -32,7 +33,14 @@ export function useAvailableHoroscopeDates(enabled: boolean): UseAvailableHorosc
           .limit(7);
         if (error) throw error;
         const dates = (data ?? []).map((row: { date: string }) => row.date);
-        if (active) setResult({ latest: latestDate, dates, error: null });
+        if (!active) return;
+        const newest = dates[0];
+        if (newest && (!latestDate || newest > latestDate)) {
+          advanceLatestDate(newest);
+          setResult({ latest: newest, dates, error: null });
+        } else {
+          setResult({ latest: latestDate, dates, error: null });
+        }
       } catch {
         if (active) setResult({ latest: latestDate, dates: [], error: "날짜 목록을 불러올 수 없어요." });
       }

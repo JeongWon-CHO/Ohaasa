@@ -1,3 +1,4 @@
+import { useCommunityDraftDate } from '@ohaasa/shared/hooks/useCommunityDraftDate';
 import { FinalHeader } from '@/src/components/final/FinalHeader';
 import { Feather } from '@expo/vector-icons';
 import { router } from 'expo-router';
@@ -16,7 +17,7 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
-import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AnswerCard } from '@/src/components/daily-question/AnswerCard';
@@ -111,10 +112,11 @@ export function DailyQuestionView({
     ? 'community'
     : 'answer';
 
-  const keepDate = isSaving || (hasDraft && (form.body.length > 0 || editing));
-  useLayoutEffect(() => {
-    onDraftDateChange?.(keepDate ? questionDate : null);
-  }, [keepDate, questionDate, onDraftDateChange]);
+  const registerDraft = useCommunityDraftDate(
+    questionDate,
+    isSaving || (step === 'answer' && (hasDraft || returnToCommunity)),
+    onDraftDateChange,
+  );
 
   const [deviceId, setDeviceId] = useState<string | null>(null);
   useEffect(() => {
@@ -524,6 +526,7 @@ export function DailyQuestionView({
                                 onToggle: () => handleToggleReplies(myAnswerId),
                                 thread: (
                                   <ReplyThread
+                                    registerDraft={registerDraft}
                                     replies={myReplies}
                                     likedReplyIds={likedReplyIds}
                                     myReplyId={myReplyToMyAnswer}
@@ -600,6 +603,7 @@ export function DailyQuestionView({
                               }
                             >
                               <ReplyThread
+                                registerDraft={registerDraft}
                                 replies={replies}
                                 likedReplyIds={likedReplyIds}
                                 myReplyId={

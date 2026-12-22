@@ -28,7 +28,18 @@ export async function resolveLatestDate(): Promise<string | null> {
   return pending;
 }
 
+function publishDate(date: string) {
+  const changed = latestDateCache?.date !== date;
+  latestDateCache = { date, at: Date.now() };
+  if (changed) listeners.forEach(listener => listener(date));
+}
+
+export function advanceLatestDate(date: string) {
+  if (!latestDateCache || date > latestDateCache.date) publishDate(date);
+}
+
 async function fetchLatestDate(): Promise<string | null> {
+  const before = latestDateCache;
   const { data, error } = await supabase
     .from("resolved_horoscopes_v2")
     .select("date")
@@ -36,15 +47,13 @@ async function fetchLatestDate(): Promise<string | null> {
     .limit(1)
     .maybeSingle();
 
-  if (error) throw error;
-
   const date = (data as { date: string } | null)?.date ?? null;
-  if (date) {
-    const changed = latestDateCache?.date !== date;
-    latestDateCache = { date, at: Date.now() };
-    if (changed) listeners.forEach(listener => listener(date));
-  } else {
-    latestDateCache = null;
+  // 조회 도중 날짜 목록이 먼저 갱신됐다면 늦게 도착한 응답으로 되돌리지 않는다.
+  if (latestDateCache && latestDateCache !== before && (!date || date <= latestDateCache.date)) {
+    return latestDateCache.date;
   }
+  if (error) throw error;
+  if (date) publishDate(date);
+  else latestDateCache = null;
   return date;
 }

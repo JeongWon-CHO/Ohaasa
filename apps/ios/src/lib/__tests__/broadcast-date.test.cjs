@@ -42,6 +42,7 @@ test('닫힌 시트는 조회하지 않고, 조회 중 닫았다 다시 열거�
   };
   const { useAvailableHoroscopeDates } = load('hooks/useAvailableHoroscopeDates.ts', {
     '../context/HoroscopeDateContext': { useHoroscopeDateContext: () => ({ latestDate }) },
+    '../lib/latestBroadcast': { advanceLatestDate: date => { latestDate = date; } },
     '../lib/supabase': { supabase: { from: () => query } },
   });
   let result;
@@ -67,6 +68,12 @@ test('닫힌 시트는 조회하지 않고, 조회 중 닫았다 다시 열거�
   await show(true);
   await React.act(async () => requests[3]({ data: [{ date: '2026-12-21' }] }));
   assert.equal(result.dates[0].value, '2026-12-21');
+  latestDate = '2026-12-23';
+  await show(true);
+  await React.act(async () => requests[4]({ data: [{ date: '2026-12-24' }, { date: latestDate }] }));
+  assert.equal(latestDate, '2026-12-24');
+  assert.equal(result.dates[0].value, null);
+  assert.equal(result.dates[1].value, '2026-12-23');
 });
 
 test('홈에서 과거 날짜를 선택해도 최신 방송일은 계속 갱신된다', async t => {
@@ -130,3 +137,104 @@ test('빈 결과는 즉시 재조회하고 동시 요청과 방송일 변경 알
   await resolveLatestDate();
   assert.deepEqual(changes, ['2026-12-20', '2026-12-21']);
 });
+
+test('날짜 목록보다 늦게 끝난 최신 조회가 방송일을 되돌리지 않는다', async () => {
+  let finish;
+  const query = {
+    select() { return this; }, order() { return this; }, limit() { return this; },
+    maybeSingle() { return new Promise(resolve => { finish = resolve; }); },
+  };
+  const cache = load('lib/latestBroadcast.ts', {
+    './supabase': { supabase: { from: () => query } },
+    './broadcastRefresh': { isBroadcastFresh: () => true },
+  });
+  const pending = cache.resolveLatestDate();
+  cache.advanceLatestDate('2026-12-22');
+  finish({ data: { date: '2026-12-21' } });
+  assert.equal(await pending, '2026-12-22');
+  assert.equal(cache.cachedLatestDate(), '2026-12-22');
+});
+
+for (const platform of ['ios', 'android']) {
+  const src = '../../../apps/' + platform + '/src/';
+  const { useCommunityDraftDate } = load('hooks/useCommunityDraftDate.ts', {});
+
+  test(platform + ' 본문 없이 비공개만 선택해도 복귀 시 원래 날짜와 설정을 유지한다', async t => {
+    let focused = true;
+    const { useQuestionAnswerForm } = load(src + 'hooks/useQuestionAnswerForm.ts', {
+      'expo-router': { useFocusEffect(cb) {
+        const active = focused;
+        React.useEffect(() => active ? cb() : undefined, [cb, active]);
+      } },
+      '@ohaasa/shared/lib/contentFilter': {},
+      '@ohaasa/shared/lib/storage': {},
+      '@ohaasa/shared/lib/supabase': {},
+      '@ohaasa/shared/lib/questionAnswers': { getQuestionAnswer: async () => null },
+    });
+    let form, latestDate = '2026-12-21', date;
+    const { useCommunityDate } = load('hooks/useCommunityDate.ts', {
+      '../context/HoroscopeDateContext': { useHoroscopeDateContext: () => ({ latestDate }) },
+    });
+    function Question({ day, setDraftDate }) {
+      form = useQuestionAnswerForm({ date: day, zodiacSign: 'aries', questionText: '질문' });
+      useCommunityDraftDate(day, form.hasDraft, setDraftDate);
+      return null;
+    }
+    const render = await mount(t, () => {
+      const state = useCommunityDate();
+      date = state.date;
+      return React.createElement(Question, { key: date, day: date, setDraftDate: state.setDraftDate });
+    });
+    await React.act(async () => form.setForm({ body: '', visibility: 'private' }));
+    focused = false;
+    await render(false);
+    focused = true;
+    latestDate = '2026-12-22';
+    await render(true);
+    assert.equal(date, '2026-12-21');
+    assert.equal(form.form.visibility, 'private');
+    await React.act(async () => form.setForm({ body: '', visibility: 'public' }));
+    assert.equal(date, latestDate);
+  });
+
+  test(platform + ' 답글 제출 실패 후 입력과 방송일을 유지하고 성공하면 해제한다', async t => {
+    const { ReplyComposer } = load(src + 'components/daily-question/ReplyComposer.tsx', {
+      'react-native': { Platform: {}, Pressable: 'Pressable', Text: 'Text', TextInput: 'TextInput', View: 'View', StyleSheet: { create: s => s } },
+      '@/src/constants/design': { colors: {}, radius: {}, spacing: {} },
+    });
+    let root, saved = false, latest = '2026-12-21', day, resume;
+    const { HoroscopeDateProvider, useHoroscopeDateContext } = load('context/HoroscopeDateContext.tsx', {
+      'react-native': { AppState: { addEventListener: (_, cb) => { resume = cb; return { remove() {} }; } } },
+      '../lib/latestBroadcast': { resolveLatestDate: async () => latest, subscribeLatestDate: () => () => {} },
+      '../lib/broadcastRefresh': { nextBroadcastCheck: () => 60000 },
+      setTimeout: () => {},
+    });
+    const { useCommunityDate } = load('hooks/useCommunityDate.ts', {
+      '../context/HoroscopeDateContext': { useHoroscopeDateContext },
+    });
+    function Screen() {
+      const { date, setDraftDate } = useCommunityDate();
+      day = date;
+      return date && React.createElement(Thread, { key: date, date, setDraftDate });
+    }
+    function Thread({ date, setDraftDate }) {
+      const registerDraft = useCommunityDraftDate(date, false, setDraftDate);
+      return React.createElement(ReplyComposer, { registerDraft, editing: false, submitting: false, onSubmit: async () => saved });
+    }
+    await React.act(async () => { root = renderer.create(React.createElement(HoroscopeDateProvider, null, React.createElement(Screen))); });
+    t.after(() => React.act(async () => root.unmount()));
+    const input = () => root.root.findByType('TextInput').props;
+    const submit = () => root.root.findByType('Pressable').props.onPress();
+    await React.act(async () => input().onChangeText('답글'));
+    latest = '2026-12-22';
+    await React.act(async () => resume('active'));
+    assert.equal(day, '2026-12-21');
+    await React.act(submit);
+    assert.equal(input().value, '답글');
+    assert.equal(day, '2026-12-21');
+    saved = true;
+    await React.act(submit);
+    assert.equal(input().value, '');
+    assert.equal(day, latest);
+  });
+}
