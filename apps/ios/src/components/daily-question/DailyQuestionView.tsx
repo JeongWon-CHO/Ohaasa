@@ -1,4 +1,5 @@
 import { useCommunityDraftDate } from '@ohaasa/shared/hooks/useCommunityDraftDate';
+import { useReplyDrafts } from '@ohaasa/shared/hooks/useReplyDrafts';
 import { router } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
@@ -157,9 +158,22 @@ export function DailyQuestionView({
   const [stepInitialized, setStepInitialized] = useState(false);
   const [returnToCommunity, setReturnToCommunity] = useState(false);
 
+  // 답글 초안은 작성창이 아니라 화면이 들고 있는다 — 스레드를 접거나 피드를 새로 불러오면 작성창이 언마운트된다.
+  const {
+    drafts: replyDrafts,
+    edits: replyEdits,
+    setDraft: setReplyDraft,
+    startEdit: startReplyEdit,
+    changeEdit: changeReplyEdit,
+    endEdit: endReplyEdit,
+    endEditByReply,
+    clearDraft: clearReplyDraft,
+    hasDrafts: hasReplyDrafts,
+  } = useReplyDrafts(questionDate);
+
   const registerDraft = useCommunityDraftDate(
     questionDate,
-    isSaving || (step === 'answer' && (hasDraft || returnToCommunity)),
+    isSaving || hasReplyDrafts || (step === 'answer' && (hasDraft || returnToCommunity)),
     onDraftDateChange,
   );
 
@@ -338,6 +352,8 @@ export function DailyQuestionView({
         ? await report(target.id, reason)
         : await reportReply(target.id, reason);
     if (result.ok) {
+      // 신고한 답변은 피드에서 사라진다. 보이지 않는 초안이 방송일을 붙잡지 않게 버린다.
+      if (target.kind === 'answer') clearReplyDraft(target.id);
       showToast('신고했어요. 24시간 내에 검토할게요');
       return;
     }
@@ -361,6 +377,7 @@ export function DailyQuestionView({
       return;
     }
     blockAuthor(target.authorHash);
+    clearDraftsByAuthor(target);
     setModerationTarget(null);
     try {
       await queueCommunityBlock({ kind: target.kind, id: target.id });
@@ -368,6 +385,14 @@ export function DailyQuestionView({
       void flushCommunityBlocks().catch(() => {});
     } catch {
       showToast('차단했지만 검토 요청을 저장하지 못했어요. 신고하기 또는 개발자 문의를 이용해 주세요');
+    }
+  }
+
+  // 차단한 작성자의 답변은 모두 사라지므로 거기 달던 답글 초안도 함께 버린다.
+  function clearDraftsByAuthor(target: ModerationTarget) {
+    if (target.kind === 'answer') clearReplyDraft(target.id);
+    for (const answer of answers) {
+      if (answer.author_hash === target.authorHash) clearReplyDraft(answer.id);
     }
   }
 
@@ -395,6 +420,7 @@ export function DailyQuestionView({
     }
     const ok = await saveReply(answerId, body);
     if (ok) {
+      clearReplyDraft(answerId);
       Keyboard.dismiss();
     } else {
       showToast('답글을 저장하지 못했어요. 잠시 후 다시 시도해 주세요');
@@ -408,6 +434,7 @@ export function DailyQuestionView({
     if (!replyId) return;
 
     const ok = await deleteReply(replyId);
+    if (ok) endEditByReply(replyId);
     showToast(
       ok
         ? '삭제했어요'
@@ -439,6 +466,7 @@ export function DailyQuestionView({
       showToast(CONTENT_FILTER_MESSAGE);
       return;
     }
+    const prevAnswerId = myAnswerId;
     let saved;
     try { saved = await save(); }
     catch { showToast('답변을 저장하지 못했어요. 다시 시도해 주세요'); return; }
@@ -446,6 +474,8 @@ export function DailyQuestionView({
       showToast('공개 답변을 저장하지 못했어요. 연결 상태나 커뮤니티 이용 제한 여부를 확인해 주세요');
       return;
     }
+
+    if (saved.visibility !== 'public') clearMyAnswerReplyDrafts(prevAnswerId);
 
     if (isEditMode) {
       router.back();
@@ -457,7 +487,14 @@ export function DailyQuestionView({
     refetchFeed();
   }
 
+  // 내 답변이 지워지거나 비공개가 되면 서버 행이 사라져 그 답변의 답글 영역도 없어진다.
+  // 거기 남은 답글 초안은 다시 보이지 않으면서 방송일만 붙잡으므로 함께 버린다.
+  function clearMyAnswerReplyDrafts(answerId: string | null) {
+    if (answerId) clearReplyDraft(answerId);
+  }
+
   async function handleDeleteMine() {
+    const prevAnswerId = myAnswerId;
     try {
       if (!await remove()) {
         showToast('답변을 삭제하지 못했어요. 연결 상태를 확인하고 다시 시도해 주세요');
@@ -467,6 +504,7 @@ export function DailyQuestionView({
       showToast('답변을 삭제하지 못했어요. 다시 시도해 주세요');
       return;
     }
+    clearMyAnswerReplyDrafts(prevAnswerId);
     showToast('삭제했어요');
     // 탭에는 나갈 곳이 없다. 글을 지웠으니 다시 쓰는 자리로 되돌린다.
     if (isTab) {
@@ -618,6 +656,12 @@ export function DailyQuestionView({
                                 thread: (
                                   <ReplyThread
                                     registerDraft={registerDraft}
+                                    draft={replyDrafts.get(myAnswerId) ?? ''}
+                                    onChangeDraft={(body) => setReplyDraft(myAnswerId, body)}
+                                    edit={replyEdits.get(myAnswerId) ?? null}
+                                    onStartEdit={(reply) => startReplyEdit(myAnswerId, reply)}
+                                    onChangeEdit={(body) => changeReplyEdit(myAnswerId, body)}
+                                    onEndEdit={() => endReplyEdit(myAnswerId)}
                                     replies={myReplies}
                                     likedReplyIds={likedReplyIds}
                                     myReplyId={myReplyToMyAnswer}
@@ -698,6 +742,12 @@ export function DailyQuestionView({
                             >
                               <ReplyThread
                                 registerDraft={registerDraft}
+                                draft={replyDrafts.get(answer.id) ?? ''}
+                                onChangeDraft={(body) => setReplyDraft(answer.id, body)}
+                                edit={replyEdits.get(answer.id) ?? null}
+                                onStartEdit={(reply) => startReplyEdit(answer.id, reply)}
+                                onChangeEdit={(body) => changeReplyEdit(answer.id, body)}
+                                onEndEdit={() => endReplyEdit(answer.id)}
                                 replies={replies}
                                 likedReplyIds={likedReplyIds}
                                 myReplyId={
