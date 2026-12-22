@@ -19,6 +19,7 @@ async function renderHome(t) {
   const pushes = [];
   let focused = true;
   const modules = {
+    '@ohaasa/shared/lib/horoscopePresentation': { usesMezamashi: () => false, sourceLabel: () => '오늘의 운세' },
     react: React,
     'react/jsx-runtime': require('react/jsx-runtime'),
     'react-native': {

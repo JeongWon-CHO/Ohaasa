@@ -8,6 +8,7 @@ import { canEditByCreatedAt } from '@ohaasa/shared/lib/questionAnswers';
 import type { PublicReply } from '@ohaasa/shared/lib/supabase';
 
 interface ReplyThreadProps {
+  registerDraft: () => () => void;
   replies: PublicReply[];
   likedReplyIds: Set<string>;
   /** 이 답변에 남긴 내 답글 id. 자동 숨김돼 replies에 없을 수도 있다. */
@@ -23,6 +24,7 @@ interface ReplyThreadProps {
 }
 
 export function ReplyThread({
+  registerDraft,
   replies,
   likedReplyIds,
   myReplyId,
@@ -48,9 +50,15 @@ export function ReplyThread({
 
   async function handleSubmit(body: string) {
     setSubmitting(true);
-    const ok = await onSave(body);
-    setSubmitting(false);
-    if (ok) setEditingReplyId(null);
+    try {
+      const ok = await onSave(body);
+      if (ok) setEditingReplyId(null);
+      return ok;
+    } catch {
+      return false;
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -105,6 +113,7 @@ export function ReplyThread({
       ) : (
         showComposer && (
           <ReplyComposer
+            registerDraft={registerDraft}
             // 신규 작성 ↔ 수정을 오갈 때 초기값을 다시 넣으려면 리마운트가 필요하다.
             key={editingReplyId ?? 'new'}
             initialBody={editingReply?.body ?? ''}

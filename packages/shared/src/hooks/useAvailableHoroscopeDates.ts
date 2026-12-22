@@ -1,79 +1,67 @@
+import { advanceLatestDate } from "../lib/latestBroadcast";
 import { useEffect, useState } from "react";
 
+import { useHoroscopeDateContext } from "../context/HoroscopeDateContext";
 import { supabase } from "../lib/supabase";
 
-const FETCH_LIMIT = 120; // 12 별자리 × 7일 = 84, 여유분 포함
-const MAX_DATES = 7;
-
 export interface UseAvailableHoroscopeDatesResult {
-  dates: string[]; // "YYYY-MM-DD" 형식, 최신순
+  dates: { date: string; value: string | null }[];
   loading: boolean;
   error: string | null;
 }
 
-/**
- * 한 번 받은 날짜 목록은 세션 동안 재사용한다. 시트를 여닫을 때마다 120행을 다시 받을 이유가 없다.
- * 새 방송일이 생겨도 시트는 "지난 7일"을 보여주는 자리라 앱을 다시 켤 때 갱신되면 충분하다.
- */
-let datesCache: string[] | null = null;
+type Result = { latest: string | null; dates: string[]; error: string | null };
 
-/**
- * `enabled`가 load-bearing이다. 이 훅을 쓰는 `HoroscopeDateSheet`는 `visible`과 무관하게
- * **항상 마운트**돼 있어서(BottomSheet가 visible로만 여닫는다), 무조건 조회하면
- * 운세·순위 화면에 들어가기만 해도 열지도 않은 시트 때문에 120행 쿼리가 한 번씩 돌았다.
- */
-export function useAvailableHoroscopeDates(
-  enabled = true,
-): UseAvailableHoroscopeDatesResult {
-  const [state, setState] = useState<UseAvailableHoroscopeDatesResult>(() =>
-    datesCache
-      ? { dates: datesCache, loading: false, error: null }
-      : // enabled가 false여도 loading으로 시작한다 — 시트가 닫혀 있어 아무도 안 보고,
-        // 열리는 순간 빈 목록 대신 스피너가 먼저 보인다.
-        { dates: [], loading: true, error: null },
-  );
+export function useAvailableHoroscopeDates(enabled: boolean): UseAvailableHoroscopeDatesResult {
+  const { latestDate } = useHoroscopeDateContext();
+  const [result, setResult] = useState<Result | null>(null);
+  const current = result?.latest === latestDate ? result : null;
+  const cached = !!latestDate && current?.dates[0] === latestDate;
 
   useEffect(() => {
-    if (!enabled || datesCache) return;
-    let isMounted = true;
+    if (!enabled || cached) return;
+    let active = true;
 
     async function load() {
       try {
+        // V2는 완성된 방송만 노출하므로 날짜당 1위 한 행이면 충분하다.
         const { data, error } = await supabase
           .from("resolved_horoscopes_v2")
           .select("date")
+          .eq("rank", 1)
           .order("date", { ascending: false })
-          .limit(FETCH_LIMIT);
-
+          .limit(7);
         if (error) throw error;
-
-        const unique = [
-          ...new Set((data ?? []).map((r: { date: string }) => r.date)),
-        ].slice(0, MAX_DATES);
-        datesCache = unique;
-
-        if (isMounted) {
-          setState({ dates: unique, loading: false, error: null });
+        const dates = (data ?? []).map((row: { date: string }) => row.date);
+        if (!active) return;
+        const newest = dates[0];
+        if (newest && (!latestDate || newest > latestDate)) {
+          advanceLatestDate(newest);
+          setResult({ latest: newest, dates, error: null });
+        } else {
+          setResult({ latest: latestDate, dates, error: null });
         }
-      } catch (err) {
-        if (isMounted) {
-          setState({
-            dates: [],
-            loading: false,
-            error:
-              err instanceof Error
-                ? err.message
-                : "날짜 목록을 불러오지 못했습니다.",
-          });
-        }
+      } catch {
+        if (active) setResult({ latest: latestDate, dates: [], error: "날짜 목록을 불러올 수 없어요." });
       }
     }
 
-    load();
-    return () => {
-      isMounted = false;
-    };
-  }, [enabled]);
+    void load();
+    return () => { active = false; };
+  }, [enabled, latestDate, cached]);
 
-  return state;
+  // 목록이 늦어도 확인된 최신 방송일로 돌아갈 수 있게 한다. 원본은 그대로 두어 재개방 시 다시 조회한다.
+  const dates = current?.dates ?? [];
+  const visibleDates = latestDate && dates[0] && dates[0] < latestDate
+    ? [latestDate, ...dates].slice(0, 7)
+    : dates;
+
+  return {
+    dates: visibleDates.map(date => ({
+      date,
+      value: date === latestDate ? null : date,
+    })),
+    loading: !current,
+    error: current?.error ?? null,
+  };
 }

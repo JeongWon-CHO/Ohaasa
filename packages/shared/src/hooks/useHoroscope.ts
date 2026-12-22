@@ -1,3 +1,4 @@
+import { useHoroscopeDateContext } from "../context/HoroscopeDateContext";
 import { LAST_BROADCAST, readLastBroadcast } from "../lib/lastBroadcast";
 import { sourceLabel } from "../lib/horoscopePresentation";
 import { completeBroadcast } from "../lib/broadcastHoroscopes";
@@ -143,6 +144,8 @@ export function useAllHoroscopes(
   const [revision, setRevision] = useState(0);
   const retry = useCallback(() => setRevision(n => n + 1), []);
   const targetDate = options?.date ?? null;
+  const { latestDate } = useHoroscopeDateContext();
+  const refreshDate = targetDate ?? latestDate;
 
   // 캐시가 있으면 첫 렌더부터 데이터를 들고 시작한다 — 홈의 운세 줄이 매번 깜빡이지 않게.
   const [state, setState] = useState<AllHoroscopesState>(() => {
@@ -155,7 +158,7 @@ export function useAllHoroscopes(
       let isMounted = true;
 
       // 저장된 최신 방송은 날짜를 직접 선택한 화면에 사용하지 않는다.
-      const hit = cacheHit(targetDate);
+      const hit = cacheHit(refreshDate);
       const fallback = hit || targetDate ? null : readLastBroadcast(key => AsyncStorage.getItem(key));
       let settled = false;
       let pending = false;
@@ -215,7 +218,7 @@ export function useAllHoroscopes(
         subscription.remove();
         clearTimeout(timer);
       };
-    }, [targetDate, revision]),
+    }, [targetDate, revision, refreshDate]),
   );
 
   return { ...state, retry };

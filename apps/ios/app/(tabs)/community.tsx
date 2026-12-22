@@ -1,34 +1,33 @@
 import { LinearGradient } from "expo-linear-gradient";
-import { ActivityIndicator, StyleSheet } from "react-native";
+import { ActivityIndicator, Pressable, StyleSheet, Text } from "react-native";
 
 import { DailyQuestionView } from "@/src/components/daily-question/DailyQuestionView";
 import { colors, gradients } from "@/src/constants/design";
-import { useHoroscopeDateContext } from "@ohaasa/shared/context/HoroscopeDateContext";
+import { useCommunityDate } from "@ohaasa/shared/hooks/useCommunityDate";
 
-/**
- * 커뮤니티 탭 — 오늘(방송일)의 질문.
- *
- * 날짜를 로컬 "오늘"이 아니라 `latestDate`(오하아사 방송일)로 넘긴다.
- * `question_answers`가 `unique(question_date, device_id)`라, 크롤러가 늦거나
- * KST 05:59 이전인 시간대에 로컬 날짜로 쓰기 시작하면 안드로이드 v1과 **다른 키**에
- * 저장돼 같은 날 피드가 조용히 둘로 쪼개진다.
- *
- * 지난 날짜 수정은 이 탭이 아니라 스택 라우트(`daily-question.tsx`)가 맡는다.
- */
 export default function CommunityScreen() {
-  const { latestDate, latestDateLoading } = useHoroscopeDateContext();
+  const { date, setDraftDate, loading, retry } = useCommunityDate();
 
-  if (latestDateLoading) {
+  if (!date) {
     return (
       <LinearGradient colors={gradients.screen} style={styles.loading}>
-        <ActivityIndicator color={colors.apricotDark} />
+        {loading ? (
+          <ActivityIndicator color={colors.apricotDark} />
+        ) : (
+          <>
+            <Text style={{ color: colors.text }}>오늘의 질문을 불러오지 못했어요.</Text>
+            <Pressable accessibilityRole="button" onPress={retry} style={{ padding: 16 }}>
+              <Text style={{ color: colors.apricotDark }}>다시 시도</Text>
+            </Pressable>
+          </>
+        )}
       </LinearGradient>
     );
   }
 
-  // latestDate가 null이면(조회 실패) DailyQuestionView가 오늘 날짜로 대체한다.
+  // 작성 중에는 원래 질문에 저장하고, 저장 또는 취소 후 최신 방송일로 전환한다.
   return (
-    <DailyQuestionView date={latestDate ?? undefined} chrome="tab" />
+    <DailyQuestionView key={date} date={date} chrome="tab" onDraftDateChange={setDraftDate} />
   );
 }
 

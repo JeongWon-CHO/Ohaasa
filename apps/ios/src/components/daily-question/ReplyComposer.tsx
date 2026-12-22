@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import {
   Platform,
   Pressable,
@@ -23,7 +23,8 @@ interface ReplyComposerProps {
   submitting: boolean;
   /** 서버 준비 중처럼 작성 자체가 불가능한 상태 */
   disabled?: boolean;
-  onSubmit: (body: string) => void;
+  registerDraft: () => () => void;
+  onSubmit: (body: string) => Promise<boolean>;
   onCancelEdit?: () => void;
   /** 포커스 시 입력창 하단의 화면 좌표. 화면이 키보드 위로 스크롤을 올리는 데 쓴다. */
   onFocusBottom?: (bottomInWindow: number) => void;
@@ -34,12 +35,18 @@ export function ReplyComposer({
   editing,
   submitting,
   disabled = false,
+  registerDraft,
   onSubmit,
   onCancelEdit,
   onFocusBottom,
 }: ReplyComposerProps) {
   const [body, setBody] = useState(initialBody);
   const inputRef = useRef<TextInput>(null);
+
+  const active = editing || submitting || body.length > 0;
+  useLayoutEffect(() => {
+    if (active) return registerDraft();
+  }, [active, registerDraft]);
 
   const canSubmit = body.trim().length > 0 && !submitting && !disabled;
 
@@ -56,10 +63,10 @@ export function ReplyComposer({
     );
   }
 
-  function handleSubmit() {
+  async function handleSubmit() {
     if (!canSubmit) return;
-    onSubmit(body.trim());
-    if (!editing) setBody('');
+    const saved = await onSubmit(body.trim());
+    if (saved && !editing) setBody('');
   }
 
   return (
@@ -73,7 +80,7 @@ export function ReplyComposer({
         placeholderTextColor={colors.textSoft}
         style={styles.input}
         multiline
-        editable={!disabled}
+        editable={!disabled && !submitting}
         maxLength={MAX_LENGTH}
       />
 

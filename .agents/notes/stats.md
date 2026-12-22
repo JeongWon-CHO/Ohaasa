@@ -36,6 +36,7 @@
 - **`completeBroadcast()`가 12행 검증을 통과해야만 영속 캐시에 저장한다.** 컬럼을 추가하면 `HOROSCOPE_COLUMNS`와 `types/horoscope.ts`를 함께 고친다.
 - 빈 결과는 캐시하지 않는다. 날짜 지정 조회는 영속 캐시로 대체하지 않는다.
 - `isBroadcastFresh`: KST 05:00 이전에 받은 캐시는 05:00이 지나면 무효.
+- 홈에서 과거 날짜를 선택해도 컨텍스트의 최신 방송일 확인은 계속한다. 홈 조회에서 확인한 방송일 변경도 `latestBroadcast` 구독으로 공유한다.
 - 최신 방송을 기다리는 동안 KST 05:00부터 60초마다 확인한다. 오늘 대체 운세도 source_pinned가 true면 다음 날 05시까지 대기한다.
 
 ## egress (무료 티어 5GB/월)
@@ -46,6 +47,6 @@
 | --- | --- |
 | `useHoroscope`의 `select('*')` | 해결 (명시 컬럼) |
 | 화면별 독립 fetch | 대부분 해결 (모듈 캐시 · inFlight) |
-| `HoroscopeDateSheet` 항상 마운트로 120행 조회 | iOS 해결(`useAvailableHoroscopeDates(visible)`), **Android 미해결**(`apps/android/src/components/HoroscopeDateSheet.tsx`, 세션당 1회로 줄긴 함) |
+| `HoroscopeDateSheet` 항상 마운트로 120행 조회 | 두 앱 모두 열 때만 V2의 1위 행을 최대 7개 조회한다. 최신 방송일이 바뀌면 목록을 다시 읽는다. 목록이 뒤처지면 확인된 최신일을 화면에 보완하고 다음 개방 시 재조회한다. 목록이 더 최신이면 공유 캐시를 갱신하고 진행 중이던 최신 조회의 늦은 이전 날짜 응답은 무시한다. |
 | `useHoroscopeTrends`가 `compareSign` 토글마다 전 기간 재조회 | iOS 해결(`useMemo` 파생), **Android 미해결** |
 | (신규) 방송 대기 중 60초 폴링 | 감안 필요 |
