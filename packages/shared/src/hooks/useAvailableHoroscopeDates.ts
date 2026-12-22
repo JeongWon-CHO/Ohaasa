@@ -16,7 +16,7 @@ export function useAvailableHoroscopeDates(enabled: boolean): UseAvailableHorosc
   const { latestDate } = useHoroscopeDateContext();
   const [result, setResult] = useState<Result | null>(null);
   const current = result?.latest === latestDate ? result : null;
-  const cached = !!current && !current.error && current.dates.length > 0;
+  const cached = !!latestDate && current?.dates[0] === latestDate;
 
   useEffect(() => {
     if (!enabled || cached) return;
@@ -50,9 +50,14 @@ export function useAvailableHoroscopeDates(enabled: boolean): UseAvailableHorosc
     return () => { active = false; };
   }, [enabled, latestDate, cached]);
 
+  // 목록이 늦어도 확인된 최신 방송일로 돌아갈 수 있게 한다. 원본은 그대로 두어 재개방 시 다시 조회한다.
+  const dates = current?.dates ?? [];
+  const visibleDates = latestDate && dates[0] && dates[0] < latestDate
+    ? [latestDate, ...dates].slice(0, 7)
+    : dates;
+
   return {
-    // 첫 행이더라도 실제 최신 방송일과 다르면 사용자가 누른 날짜를 그대로 연다.
-    dates: (current?.dates ?? []).map(date => ({
+    dates: visibleDates.map(date => ({
       date,
       value: date === latestDate ? null : date,
     })),
