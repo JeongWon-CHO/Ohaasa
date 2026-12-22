@@ -407,4 +407,87 @@ for (const platform of ['ios', 'android']) {
     assert.equal(root.root.findAllByType('TextInput').length, 0);
     assert.equal(active.at(-1), false);
   });
+
+  // 화면 배선까지 본다 — 하위 컴포넌트와 데이터 훅만 스텁이고 DailyQuestionView·초안·방송일 훅은 실제 코드다.
+  async function mountQuestionView(t) {
+    const date = '2026-12-21';
+    const mine = { existing: { body: '내 답변', visibility: 'public', createdAt: date + 'T00:00:00Z' }, answerId: 'a-mine' };
+    const draftDates = [];
+    const explicit = {
+      'react': React,
+      '@ohaasa/shared/hooks/useCommunityDraftDate': { useCommunityDraftDate },
+      '@ohaasa/shared/hooks/useReplyDrafts': load('hooks/useReplyDrafts.ts', {}),
+      'expo-router': { router: { back() {} } },
+      'expo-linear-gradient': { LinearGradient: 'LinearGradient' },
+      '@expo/vector-icons': { Feather: 'Feather' },
+      'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) },
+      'react-native': {
+        ActivityIndicator: 'ActivityIndicator', KeyboardAvoidingView: 'KeyboardAvoidingView', Pressable: 'Pressable',
+        RefreshControl: 'RefreshControl', ScrollView: 'ScrollView', Text: 'Text', TouchableWithoutFeedback: 'TouchableWithoutFeedback', View: 'View',
+        Keyboard: { addListener: () => ({ remove() {} }), dismiss() {} },
+        Platform: { OS: platform, select: o => o[platform] ?? o.default },
+        StyleSheet: { create: s => s },
+        useWindowDimensions: () => ({ width: 400, height: 800 }),
+      },
+      '@/src/constants/design': { colors: {}, spacing: {}, gradients: { screen: ['#fff', '#fff'] } },
+      '@ohaasa/shared/constants/dailyQuestions': { getQuestionByDate: () => '질문' },
+      '@ohaasa/shared/hooks/useAnswerFeed': { useAnswerFeed: () => ({
+        answers: mine.answerId ? [{ id: mine.answerId, author_hash: 'h', body: '내 답변', zodiac_sign: 'aries', like_count: 0 }] : [],
+        likedIds: new Set(), myAnswerId: mine.answerId, toggleLike() {}, report: async () => ({ ok: true }),
+        blockAuthor() {}, blockedAuthors: new Set(), loading: false, error: null, likesStatus: 'ready', refetch() {},
+      }) },
+      '@/src/hooks/useAnswerReplies': { useAnswerReplies: () => ({
+        repliesByAnswer: new Map(), likedReplyIds: new Set(), myReplyIdByAnswer: new Map(), loaded: true, loading: false,
+        saveReply: async () => true, deleteReply: async () => true, toggleReplyLike() {}, reportReply: async () => ({ ok: true }), refetch() {},
+      }) },
+      '@/src/hooks/useNewReplyBadge': { useNewReplyBadge: () => 0 },
+      '@/src/hooks/useQuestionAnswerForm': { useQuestionAnswerForm: () => ({
+        form: { body: '내 답변', visibility: 'private' }, setForm() {}, hasDraft: false, isSaving: false, isLoaded: true,
+        existingAnswer: mine.existing,
+        // 비공개로 저장·삭제하면 서버 행이 사라져 피드의 내 답변 id도 없어진다.
+        save: async () => { mine.existing = { ...mine.existing, visibility: 'private' }; mine.answerId = null; return mine.existing; },
+        remove: async () => { mine.existing = null; mine.answerId = null; return true; },
+      }) },
+      '@ohaasa/shared/hooks/useToast': { useToast: () => ({ showToast() {}, toastProps: {} }) },
+      '@ohaasa/shared/hooks/useZodiac': { useZodiac: () => ({ zodiacSign: 'aries' }) },
+      '@ohaasa/shared/lib/contentFilter': { CONTENT_FILTER_MESSAGE: '', containsObjectionableContent: () => false },
+      '@/src/lib/communityBlockQueue': { queueCommunityBlock: async () => {}, flushCommunityBlocks: async () => {} },
+      '@ohaasa/shared/lib/storage': { getOrCreateDeviceId: async () => 'device' },
+      setTimeout,
+    };
+    const stubs = new Proxy({}, { get: (_, name) => (typeof name === 'string' ? name : undefined) });
+    const modules = new Proxy(explicit, {
+      get: (target, id) => target[id] ?? (typeof id === 'string' && id.startsWith('@/src/components/') ? stubs : undefined),
+    });
+    const { DailyQuestionView } = load(src + 'components/daily-question/DailyQuestionView.tsx', modules);
+    let root;
+    await React.act(async () => {
+      root = renderer.create(React.createElement(DailyQuestionView, {
+        date, chrome: 'tab', onDraftDateChange: d => draftDates.push(d),
+      }));
+    });
+    t.after(() => React.act(async () => root.unmount()));
+    const card = () => root.root.findByType('MyAnswerCard');
+    await React.act(async () => card().props.replies.thread.props.onChangeDraft('내 답변에 단 답글 초안'));
+    assert.equal(draftDates.at(-1), date);
+    return { root, card, draftDates };
+  }
+
+  test(platform + ' 답글 초안이 남은 내 답변을 삭제하면 방송일을 해제한다', async t => {
+    const { root, card, draftDates } = await mountQuestionView(t);
+    await React.act(async () => card().props.onDelete());
+    const dialog = root.root.findAllByType('ConfirmDialog').find(d => d.props.visible);
+    await React.act(async () => { dialog.props.onConfirm(); });
+    assert.equal(draftDates.at(-1), null);
+  });
+
+  test(platform + ' 답글 초안이 남은 내 답변을 비공개로 저장하면 방송일을 해제한다', async t => {
+    const { root, card, draftDates } = await mountQuestionView(t);
+    await React.act(async () => card().props.onEdit());
+    const label = root.root.findAll(n => n.type === 'Text' && n.props.children === '수정하기')[0];
+    let button = label.parent;
+    while (button.type !== 'Pressable') button = button.parent;
+    await React.act(async () => { await button.props.onPress(); });
+    assert.equal(draftDates.at(-1), null);
+  });
 }

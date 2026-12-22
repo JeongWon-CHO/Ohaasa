@@ -380,8 +380,10 @@ export function DailyQuestionView({
   const canSave = isLoaded && form.body.trim().length > 0;
 
   async function handleSave() {
+    const prevAnswerId = myAnswerId;
     const saved = await save();
     if (!saved) return;
+    if (saved.visibility !== 'public') clearMyAnswerReplyDrafts(prevAnswerId);
 
     if (isEditMode) {
       router.back();
@@ -392,13 +394,21 @@ export function DailyQuestionView({
     refetchFeed();
   }
 
+  // 내 답변이 지워지거나 비공개가 되면 서버 행이 사라져 그 답변의 답글 영역도 없어진다.
+  // 거기 남은 답글 초안은 다시 보이지 않으면서 방송일만 붙잡으므로 함께 버린다.
+  function clearMyAnswerReplyDrafts(answerId: string | null) {
+    if (answerId) clearReplyDraft(answerId);
+  }
+
   async function handleDeleteMine() {
+    const prevAnswerId = myAnswerId;
     try {
       await remove();
     } catch {
       showToast('삭제하지 못했어요. 다시 시도해 주세요.');
       return;
     }
+    clearMyAnswerReplyDrafts(prevAnswerId);
     showToast('삭제했어요');
     if (isTab) {
       setEditing(false);
