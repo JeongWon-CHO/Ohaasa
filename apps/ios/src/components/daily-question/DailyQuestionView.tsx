@@ -16,7 +16,7 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { FinalHeader } from '@/src/components/final/FinalHeader';
@@ -40,7 +40,10 @@ import {
   type AnswerFeedSort,
   type AnswerFeedTab,
 } from '@ohaasa/shared/hooks/useAnswerFeed';
-import { useAnswerReplies } from '@/src/hooks/useAnswerReplies';
+import {
+  useAnswerReplies,
+  type SaveReplyOutcome,
+} from '@/src/hooks/useAnswerReplies';
 import { useNewReplyBadge } from '@/src/hooks/useNewReplyBadge';
 import { useQuestionAnswerForm } from '@/src/hooks/useQuestionAnswerForm';
 import { useToast } from '@ohaasa/shared/hooks/useToast';
@@ -326,6 +329,70 @@ export function DailyQuestionView({
 
   const { showToast, toastProps } = useToast();
 
+  // 저장 요청 중인 답변. 저장이 끝나기 전에 내 답글 id가 먼저 들어와도 아래 effect가 초안을 건드리지 않게 한다.
+  const savingReplyRef = useRef(new Set<string>());
+
+  /**
+   * 내 답글이 이미 있는 답변에 남은 새 답글 초안을 정리한다. 새 답글은 답변당 하나라 그대로는 저장할 수 없고,
+   * 작성창도 닫혀 있어 남겨 두면 보이지 않는 초안이 방송일을 붙잡는다.
+   * - 본문이 같으면 이미 저장된 것이다(응답이 끊겨 다시 누른 경우).
+   * - 그 답글을 아직 고칠 수 있으면 본문을 수정으로 옮겨 사용자가 직접 저장하게 한다.
+   * - 고칠 수 없으면(기한 지남·숨김) 비운다.
+   * existing이 null이면 숨겨진 답글이다.
+   */
+  const settleDraftOnMyReply = useCallback(
+    (
+      answerId: string,
+      body: string,
+      existing: PublicReply | null,
+      authorHash?: string,
+    ): 'same' | 'moved' | 'cleared' => {
+      if (existing && existing.body === body.trim()) {
+        clearReplyDraft(answerId);
+        return 'same';
+      }
+      if (existing && canEditByCreatedAt(existing.created_at)) {
+        // 수정을 먼저 만든다 — 초안을 먼저 비우면 차단 정리용 작성자 기록이 함께 지워진다.
+        startReplyEdit(answerId, existing, authorHash);
+        changeReplyEdit(answerId, body);
+        setReplyDraft(answerId, '');
+        showToast('이미 남긴 답글이 있어 수정으로 옮겼어요. 확인 후 저장해 주세요');
+        return 'moved';
+      }
+      clearReplyDraft(answerId);
+      showToast('이 답변에는 이미 남긴 답글이 있어 쓰던 내용은 지웠어요');
+      return 'cleared';
+    },
+    [clearReplyDraft, startReplyEdit, changeReplyEdit, setReplyDraft, showToast],
+  );
+
+  // 답글 조회가 실패한 동안 새 작성창에 쓴 초안. 다시 조회해 보니 내 답글이 있으면 작성창이 닫히므로 정리한다.
+  // 끝난 조회 결과(fetchedFor)에 포함된 답변만 본다.
+  useEffect(() => {
+    if (!repliesFetchedFor) return;
+    for (const [answerId, body] of replyDrafts) {
+      if (!repliesFetchedFor.has(answerId) || savingReplyRef.current.has(answerId)) continue;
+      const myReplyId = myReplyIdByAnswer.get(answerId);
+      if (myReplyId === undefined) continue;
+      // 수정 중이면 작성창은 수정 본문을 보여 주므로 이 초안은 다시 나타나지 않는다.
+      if (replyEdits.has(answerId)) {
+        setReplyDraft(answerId, '');
+        continue;
+      }
+      const existing =
+        (repliesByAnswer.get(answerId) ?? []).find((r) => r.id === myReplyId) ?? null;
+      settleDraftOnMyReply(answerId, body, existing);
+    }
+  }, [
+    repliesFetchedFor,
+    replyDrafts,
+    replyEdits,
+    myReplyIdByAnswer,
+    repliesByAnswer,
+    setReplyDraft,
+    settleDraftOnMyReply,
+  ]);
+
   /**
    * 당겨서 새로고침.
    *
@@ -464,28 +531,37 @@ export function DailyQuestionView({
       showToast(CONTENT_FILTER_MESSAGE);
       return false;
     }
-    const result = await saveReply(answerId, body, replyId);
+    savingReplyRef.current.add(answerId);
+    let result: SaveReplyOutcome;
+    try {
+      result = await saveReply(answerId, body, replyId);
+    } finally {
+      savingReplyRef.current.delete(answerId);
+    }
     switch (result.status) {
       case 'saved':
         clearReplyDraft(answerId);
         Keyboard.dismiss();
         return true;
-      case 'exists': {
-        // 조회 실패 등으로 몰랐던 내 답글이 이미 있다. 덮어쓰지 않고, 고칠 수 있으면
-        // 쓰던 본문을 그 답글의 수정으로 옮겨 사용자가 직접 저장하게 한다.
-        const existing = result.reply;
-        if (existing && !result.hidden && canEditByCreatedAt(existing.created_at)) {
-          setReplyDraft(answerId, '');
-          startReplyEdit(answerId, existing, authorHash);
-          changeReplyEdit(answerId, body);
-          showToast('이미 남긴 답글이 있어 수정으로 옮겼어요. 확인 후 저장해 주세요');
-        } else {
-          // 새 답글은 답변당 하나라 더 쓸 수 없다. 남겨 두면 보이지 않는 초안이 방송일을 붙잡는다.
-          clearReplyDraft(answerId);
-          showToast('이 답변에는 이미 남긴 답글이 있어요');
+      case 'exists':
+        // 몰랐던 내 답글이 이미 있다. 그 답글을 받아 오지 못했으면 고칠 수 있는지 모르므로
+        // 초안을 그대로 둔다 — 이어진 재조회로 내 답글이 확인되면 아래 effect가 같은 규칙으로 정리한다.
+        if (result.reply === null) {
+          showToast('답글을 저장하지 못했어요. 잠시 후 다시 시도해 주세요');
+          return false;
+        }
+        if (
+          settleDraftOnMyReply(
+            answerId,
+            body,
+            result.hidden ? null : result.reply,
+            authorHash,
+          ) === 'same'
+        ) {
+          Keyboard.dismiss();
+          return true;
         }
         return false;
-      }
       case 'missing':
         // 다른 기기에서 지운 답글이다. 다시 만들지 않고 고치던 본문을 새 답글 작성창으로 옮긴다.
         endReplyEdit(answerId);

@@ -524,7 +524,7 @@ for (const platform of ['ios', 'android']) {
 
   // world: 피드·답글 조회 결과. 바꾼 뒤 rerender()하면 훅이 새 결과를 돌려준 것처럼 다시 그린다.
   // snapshot을 지정하지 않으면 지금 목록 그대로 끝난 전체 조회로 본다.
-  async function mountQuestionView(t, { typeOnMine = true, world: init = {} } = {}) {
+  async function mountQuestionView(t, { typeOnMine = true, world: init = {}, realThread = false } = {}) {
     const date = '2026-12-21';
     const mine = { existing: { body: '내 답변', visibility: 'public', createdAt: date + 'T00:00:00Z' }, answerId: 'a-mine' };
     const world = {
@@ -582,6 +582,17 @@ for (const platform of ['ios', 'android']) {
       '@ohaasa/shared/lib/storage': { getOrCreateDeviceId: async () => 'device' },
       setTimeout,
     };
+    if (realThread) {
+      const rn = { Platform: {}, Pressable: 'Pressable', Text: 'Text', TextInput: 'TextInput', View: 'View', StyleSheet: { create: s => s } };
+      const design = { '@/src/constants/design': { colors: {}, radius: {}, spacing: {} } };
+      const { ReplyComposer } = load(src + 'components/daily-question/ReplyComposer.tsx', { 'react-native': rn, ...design });
+      explicit['@/src/components/daily-question/ReplyThread'] = load(src + 'components/daily-question/ReplyThread.tsx', {
+        'react-native': rn, ...design,
+        '@/src/components/daily-question/ReplyComposer': { ReplyComposer },
+        '@/src/components/daily-question/ReplyItem': { ReplyItem: 'ReplyItem' },
+        '@ohaasa/shared/lib/questionAnswers': { canEditByCreatedAt: createdAt => createdAt !== 'expired' },
+      });
+    }
     const stubs = new Proxy({}, { get: (_, name) => (typeof name === 'string' ? name : undefined) });
     const modules = new Proxy(explicit, {
       get: (target, id) => target[id] ?? (typeof id === 'string' && id.startsWith('@/src/components/') ? stubs : undefined),
@@ -596,7 +607,8 @@ for (const platform of ['ios', 'android']) {
     const rerender = () => React.act(async () => root.update(element()));
     const card = () => root.root.findByType('MyAnswerCard');
     const answerCard = id => root.root.findAll(n => n.type === 'AnswerCard' && n.props.answer.id === id)[0];
-    const thread = id => answerCard(id).findByType('ReplyThread');
+    const threadType = realThread ? explicit['@/src/components/daily-question/ReplyThread'].ReplyThread : 'ReplyThread';
+    const thread = id => answerCard(id).findByType(threadType);
     if (typeOnMine) {
       await React.act(async () => card().props.replies.thread.props.onChangeDraft('내 답변에 단 답글 초안'));
       assert.equal(draftDates.at(-1), date);
@@ -646,17 +658,77 @@ for (const platform of ['ios', 'android']) {
     assert.match(v.world.toasts.at(-1), /수정으로 옮겼어요/);
     assert.equal(v.draftDates.at(-1), v.date);
 
-    // 옮긴 수정을 저장하면 그 답글 id로 고친다. 차단 정리용 작성자도 남아 있다.
+    // 옮긴 수정을 저장하면 그 답글 id로 고친다.
+    v.world.saveResult = { status: 'failed' };
     await React.act(async () => { await v.thread('a-other').props.onSave('새로 쓴 답글', 'r-old'); });
     assert.deepEqual(v.world.saves.at(-1), ['a-other', '새로 쓴 답글', 'r-old']);
+
+    // 옮긴 수정에도 작성자가 기록돼, 같은 작성자의 다른 답변에서 차단해도 정리된다.
+    v.world.others = [other, { ...other, id: 'a-third' }];
+    await v.rerender();
+    await React.act(async () => v.answerCard('a-third').props.onOpenModeration());
+    await React.act(async () => { await root(v).findByType('AnswerModerationSheet').props.onBlock(); });
+    assert.equal(v.draftDates.at(-1), null);
   });
 
-  test(platform + ' 막힌 기존 답글을 고칠 수 없거나 받아 오지 못하면 초안을 비우고 방송일을 놓아 준다', async t => {
+  test(platform + ' 기존 답글을 받아 오지 못하면 쓰던 본문을 남기고, 다시 조회해 내 답글이 확인되면 수정으로 옮긴다', async t => {
+    const existing = { id: 'r-old', answer_id: 'a-other', body: '예전 답글', created_at: '2026-12-21T01:00:00Z', author_hash: 'me', like_count: 0 };
+    const v = await mountQuestionView(t, { typeOnMine: false, realThread: true, world: {
+      others: [other], fetchedFor: null, saveResult: { status: 'exists', reply: null, hidden: false },
+    } });
+    const input = () => v.answerCard('a-other').findAllByType('TextInput');
+    await React.act(async () => input()[0].props.onChangeText('새로 쓴 답글'));
+    await React.act(async () => v.answerCard('a-other').findAllByType('Pressable').at(-1).props.onPress());
+    assert.equal(v.world.toasts.at(-1), '답글을 저장하지 못했어요. 잠시 후 다시 시도해 주세요');
+    assert.equal(v.thread('a-other').props.draft, '새로 쓴 답글');
+    assert.equal(input()[0].props.value, '새로 쓴 답글');
+    assert.equal(v.draftDates.at(-1), v.date);
+
+    // 이어진 재조회가 성공해 내 답글이 확인됐다.
+    known(v, existing);
+    v.world.fetchedFor = undefined;
+    await v.rerender();
+    assert.equal(v.thread('a-other').props.edit.replyId, 'r-old');
+    assert.equal(input()[0].props.value, '새로 쓴 답글');
+    assert.match(v.world.toasts.at(-1), /수정으로 옮겼어요/);
+    assert.equal(v.draftDates.at(-1), v.date);
+  });
+
+  test(platform + ' 답글 조회 대상이 아닌 답변의 새 답글 초안은 내 답글 id가 남아 있어도 정리하지 않는다', async t => {
+    const v = await mountQuestionView(t, { typeOnMine: false, world: { others: [other], fetchedFor: null } });
+    await React.act(async () => v.thread('a-other').props.onChangeDraft('새로 쓴 답글'));
+    // 끝난 조회는 a-mine만 대상으로 했다. a-other의 내 답글 id는 그 조회의 결과가 아니다.
+    v.world.fetchedFor = new Set(['a-mine']);
+    v.world.myReplyIdByAnswer = new Map([['a-other', 'r-old']]);
+    await v.rerender();
+    assert.equal(v.thread('a-other').props.draft, '새로 쓴 답글');
+    assert.equal(v.draftDates.at(-1), v.date);
+  });
+
+  test(platform + ' 조회 실패 중에 쓴 초안은 다시 조회해 고칠 수 없는 내 답글이 확인되면 비우고 방송일을 놓아 준다', async t => {
+    const existing = { id: 'r-old', answer_id: 'a-other', body: '예전 답글', created_at: 'expired', author_hash: 'me', like_count: 0 };
+    for (const visible of [true, false]) {
+      const v = await mountQuestionView(t, { typeOnMine: false, realThread: true, world: { others: [other], fetchedFor: null } });
+      await React.act(async () => v.answerCard('a-other').findByType('TextInput').props.onChangeText('새로 쓴 답글'));
+      assert.equal(v.draftDates.at(-1), v.date);
+
+      // 저장하지 않고 당겨서 새로고침 — 이번에는 성공한다. 숨겨진 답글이면 목록에는 없다.
+      v.world.myReplyIdByAnswer = new Map([['a-other', 'r-old']]);
+      v.world.repliesByAnswer = visible ? new Map([['a-other', [existing]]]) : new Map();
+      v.world.fetchedFor = undefined;
+      await v.rerender();
+      assert.equal(v.answerCard('a-other').findAllByType('TextInput').length, 0);
+      assert.equal(v.thread('a-other').props.draft, '');
+      assert.equal(v.world.toasts.at(-1), '이 답변에는 이미 남긴 답글이 있어 쓰던 내용은 지웠어요');
+      assert.equal(v.draftDates.at(-1), null);
+    }
+  });
+
+  test(platform + ' 막힌 기존 답글을 고칠 수 없으면 초안을 비우고 방송일을 놓아 준다', async t => {
     const base = { id: 'r-old', answer_id: 'a-other', body: '예전 답글', created_at: '2026-12-21T01:00:00Z', author_hash: 'me', like_count: 0 };
     for (const result of [
       { status: 'exists', reply: { ...base, created_at: 'expired' }, hidden: false },
       { status: 'exists', reply: base, hidden: true },
-      { status: 'exists', reply: null, hidden: false },
     ]) {
       const v = await mountQuestionView(t, { typeOnMine: false, world: { others: [other], saveResult: result } });
       await React.act(async () => v.thread('a-other').props.onChangeDraft('새로 쓴 답글'));
@@ -664,9 +736,28 @@ for (const platform of ['ios', 'android']) {
       await React.act(async () => { await v.thread('a-other').props.onSave('새로 쓴 답글', null); });
       assert.equal(v.thread('a-other').props.draft, '');
       assert.equal(v.thread('a-other').props.edit, null);
-      assert.equal(v.world.toasts.at(-1), '이 답변에는 이미 남긴 답글이 있어요');
+      assert.equal(v.world.toasts.at(-1), '이 답변에는 이미 남긴 답글이 있어 쓰던 내용은 지웠어요');
       assert.equal(v.draftDates.at(-1), null);
     }
+  });
+
+  test(platform + ' 막힌 기존 답글과 같은 본문이면 이미 저장된 것으로 본다', async t => {
+    const existing = { id: 'r-old', answer_id: 'a-other', body: '새로 쓴 답글', created_at: '2026-12-21T01:00:00Z', author_hash: 'me', like_count: 0 };
+    const v = await mountQuestionView(t, { typeOnMine: false, world: { others: [other] } });
+    v.world.saveResult = () => { known(v, existing); return { status: 'exists', reply: existing, hidden: false }; };
+    await React.act(async () => v.thread('a-other').props.onChangeDraft('새로 쓴 답글'));
+    let ok;
+    await React.act(async () => { ok = await v.thread('a-other').props.onSave('새로 쓴 답글', null); });
+    assert.equal(ok, true);
+    assert.equal(v.thread('a-other').props.draft, '');
+    assert.equal(v.thread('a-other').props.edit, null);
+    assert.equal(v.draftDates.at(-1), null);
+  });
+
+  test(platform + ' 내 답변 카드의 답글 수정은 고치던 답글 id로 저장한다', async t => {
+    const v = await mountQuestionView(t, { typeOnMine: false });
+    await React.act(async () => { await v.card().props.replies.thread.props.onSave('고친 답글', 'r9'); });
+    assert.deepEqual(v.world.saves.at(-1), ['a-mine', '고친 답글', 'r9']);
   });
 
   test(platform + ' 고치던 답글이 다른 기기에서 지워졌으면 다시 만들지 않고 본문을 새 답글 초안으로 옮긴다', async t => {
@@ -679,6 +770,8 @@ for (const platform of ['ios', 'android']) {
     v.world.saveResult = () => {
       v.world.myReplyIdByAnswer = new Map();
       v.world.repliesByAnswer = new Map();
+      // 답글 조회가 끝나지 않은 상태 — 정리 effect가 아니라 저장 결과 처리가 수정을 끝내야 한다.
+      v.world.fetchedFor = null;
       return { status: 'missing' };
     };
     await React.act(async () => { await v.thread('a-other').props.onSave('고친 본문', 'r-mine'); });
@@ -779,19 +872,20 @@ for (const platform of ['ios', 'android']) {
 
   test(platform + ' 신고 누적으로 숨겨진 내 답변의 초안과 수정은 정리하지 않는다', async t => {
     const myReply = { id: 'r9', answer_id: 'a-mine', body: '내 답변에 단 내 답글', created_at: '2026-12-21T00:00:00Z', author_hash: 'h' };
-    const v = await mountQuestionView(t, { world: {
-      myReplyIdByAnswer: new Map([['a-mine', 'r9']]),
-      repliesByAnswer: new Map([['a-mine', [myReply]]]),
-    } });
+    const v = await mountQuestionView(t);
     // 공개 목록(hidden_at IS NULL)에서는 빠졌지만 myAnswerId는 그대로다.
     v.world.snapshot = { date: v.date, scope: 'all', ids: new Set(), complete: true };
     await v.rerender();
     assert.equal(v.card().props.replies.thread.props.draft, '내 답변에 단 답글 초안');
     assert.equal(v.draftDates.at(-1), v.date);
 
+    v.world.myReplyIdByAnswer = new Map([['a-mine', 'r9']]);
+    v.world.repliesByAnswer = new Map([['a-mine', [myReply]]]);
+    await v.rerender();
     await React.act(async () => v.card().props.replies.thread.props.onStartEdit(myReply));
     await v.rerender();
     assert.equal(v.card().props.replies.thread.props.edit?.replyId, 'r9');
+    assert.equal(v.draftDates.at(-1), v.date);
   });
 
   test(platform + ' 답글 조회 대상이 아닌 답변의 수정과 다른 날짜의 피드 결과로는 정리하지 않는다', async t => {
@@ -1117,6 +1211,7 @@ test('답글 저장 함수는 덮어쓰지 않는 insert와 내 답글만 고치
   assert.equal(mine.hidden, true);
   assert.equal('hidden_at' in mine.reply, false);
   assert.equal(calls.find(c => c[0] === 'select')[1].includes('device_id'), false);
+  assert.equal(calls.filter(c => c[0] === 'eq').map(c => c.slice(1).join('=')).sort().join(','), 'answer_id=a1,device_id=device');
   result = { data: null, error: null };
   assert.equal(await exports.fetchMyReply('a1', 'device'), null);
   result = { data: null, error: { message: 'offline' } };
