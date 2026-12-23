@@ -26,7 +26,8 @@ interface ReplyThreadProps {
   canWrite: boolean;
   onToggleLike: (replyId: string) => void;
   onOpenModeration: (reply: PublicReply) => void;
-  onSave: (body: string) => Promise<boolean>;
+  /** replyId가 null이면 새 답글, 있으면 그 답글 수정. 둘을 구분해야 새 답글이 기존 답글을 덮어쓰지 않는다. */
+  onSave: (body: string, replyId: string | null) => Promise<boolean>;
   /** 확인 다이얼로그는 화면 루트에서 띄운다 (BottomSheet 위 Modal 중첩 금지 규칙). */
   onRequestDelete: (replyId: string) => void;
   onComposerFocusBottom?: (bottomInWindow: number) => void;
@@ -76,7 +77,7 @@ export function ReplyThread({
   async function handleSubmit(body: string) {
     setSubmitting(true);
     try {
-      const ok = await onSave(body);
+      const ok = await onSave(body, editingReplyId);
       if (ok && editingReplyId !== null) onEndEdit();
       return ok;
     } catch {

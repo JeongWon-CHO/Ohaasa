@@ -48,6 +48,7 @@ import { useZodiac } from '@ohaasa/shared/hooks/useZodiac';
 import { CONTENT_FILTER_MESSAGE, containsObjectionableContent } from '@ohaasa/shared/lib/contentFilter';
 import { queueCommunityBlock, flushCommunityBlocks } from '@/src/lib/communityBlockQueue';
 import type { ReportReason } from '@ohaasa/shared/lib/moderation';
+import { canEditByCreatedAt } from '@ohaasa/shared/lib/questionAnswers';
 import { getOrCreateDeviceId } from '@ohaasa/shared/lib/storage';
 import type { PublicReply } from '@ohaasa/shared/lib/supabase';
 
@@ -456,19 +457,45 @@ export function DailyQuestionView({
   async function handleSaveReply(
     answerId: string,
     body: string,
+    replyId: string | null,
+    authorHash?: string,
   ): Promise<boolean> {
     if (containsObjectionableContent(body)) {
       showToast(CONTENT_FILTER_MESSAGE);
       return false;
     }
-    const ok = await saveReply(answerId, body);
-    if (ok) {
-      clearReplyDraft(answerId);
-      Keyboard.dismiss();
-    } else {
-      showToast('답글을 저장하지 못했어요. 잠시 후 다시 시도해 주세요');
+    const result = await saveReply(answerId, body, replyId);
+    switch (result.status) {
+      case 'saved':
+        clearReplyDraft(answerId);
+        Keyboard.dismiss();
+        return true;
+      case 'exists': {
+        // 조회 실패 등으로 몰랐던 내 답글이 이미 있다. 덮어쓰지 않고, 고칠 수 있으면
+        // 쓰던 본문을 그 답글의 수정으로 옮겨 사용자가 직접 저장하게 한다.
+        const existing = result.reply;
+        if (existing && !result.hidden && canEditByCreatedAt(existing.created_at)) {
+          setReplyDraft(answerId, '');
+          startReplyEdit(answerId, existing, authorHash);
+          changeReplyEdit(answerId, body);
+          showToast('이미 남긴 답글이 있어 수정으로 옮겼어요. 확인 후 저장해 주세요');
+        } else {
+          // 새 답글은 답변당 하나라 더 쓸 수 없다. 남겨 두면 보이지 않는 초안이 방송일을 붙잡는다.
+          clearReplyDraft(answerId);
+          showToast('이 답변에는 이미 남긴 답글이 있어요');
+        }
+        return false;
+      }
+      case 'missing':
+        // 다른 기기에서 지운 답글이다. 다시 만들지 않고 고치던 본문을 새 답글 작성창으로 옮긴다.
+        endReplyEdit(answerId);
+        setReplyDraft(answerId, body, authorHash);
+        showToast('수정하던 답글이 삭제됐어요. 새 답글로 다시 남길 수 있어요');
+        return false;
+      case 'failed':
+        showToast('답글을 저장하지 못했어요. 잠시 후 다시 시도해 주세요');
+        return false;
     }
-    return ok;
   }
 
   async function confirmDeleteReply() {
@@ -720,8 +747,8 @@ export function DailyQuestionView({
                                         authorHash: reply.author_hash,
                                       })
                                     }
-                                    onSave={(body) =>
-                                      handleSaveReply(myAnswerId, body)
+                                    onSave={(body, replyId) =>
+                                      handleSaveReply(myAnswerId, body, replyId)
                                     }
                                     onRequestDelete={setPendingDeleteReplyId}
                                     onComposerFocusBottom={
@@ -812,8 +839,13 @@ export function DailyQuestionView({
                                     authorHash: reply.author_hash,
                                   })
                                 }
-                                onSave={(body) =>
-                                  handleSaveReply(answer.id, body)
+                                onSave={(body, replyId) =>
+                                  handleSaveReply(
+                                    answer.id,
+                                    body,
+                                    replyId,
+                                    answer.author_hash,
+                                  )
                                 }
                                 onRequestDelete={setPendingDeleteReplyId}
                                 onComposerFocusBottom={

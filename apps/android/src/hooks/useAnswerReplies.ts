@@ -10,15 +10,29 @@ import {
 import {
   deletePublicReply,
   fetchMyLikedReplyIds,
+  fetchMyReply,
   fetchMyReplyIds,
   fetchRepliesForAnswers,
   reportReply as reportReplyRemote,
   toggleReplyLike as toggleReplyLikeRemote,
-  upsertPublicReply,
+  insertPublicReply,
+  updatePublicReply,
   type PublicReply,
   type ReportResult,
   REPLY_FETCH_LIMIT,
 } from '@ohaasa/shared/lib/supabase';
+
+/**
+ * - saved: 저장됨
+ * - exists: 새 답글이 거절됨 — 이 답변에 내 답글이 이미 있다. reply는 받아 온 기존 답글(받지 못했으면 null)
+ * - missing: 고치려던 내 답글이 서버에 없다(다른 기기에서 삭제 등). 다시 만들지 않는다
+ * - failed: 네트워크·서버 거절 등
+ */
+export type SaveReplyOutcome =
+  | { status: 'saved' }
+  | { status: 'exists'; reply: PublicReply | null; hidden: boolean }
+  | { status: 'missing' }
+  | { status: 'failed' };
 
 type UseAnswerRepliesResult = {
   /** answer_id → 이 기기에 보이는 답글, 오래된 순. 차단·숨김 필터를 거친 결과다. */
@@ -38,8 +52,15 @@ type UseAnswerRepliesResult = {
    * 상한에 걸려 잘렸으면 null이다. 여기 포함된 답변에 대해서만 "내 답글이 없다"를 믿을 수 있다.
    */
   fetchedFor: ReadonlySet<string> | null;
-  /** 작성·수정 공용. 성공하면 목록에 즉시 반영된다(refetch 없음). */
-  saveReply: (answerId: string, body: string) => Promise<boolean>;
+  /**
+   * replyId가 null이면 새 답글, 있으면 그 답글 수정. 성공하면 목록에 즉시 반영된다(refetch 없음).
+   * 결과는 SaveReplyOutcome 참고.
+   */
+  saveReply: (
+    answerId: string,
+    body: string,
+    replyId: string | null,
+  ) => Promise<SaveReplyOutcome>;
   deleteReply: (replyId: string) => Promise<boolean>;
   toggleReplyLike: (replyId: string) => void;
   reportReply: (replyId: string, reason: ReportReason) => Promise<ReportResult>;
@@ -143,36 +164,78 @@ export function useAnswerReplies(
   }, [idsKey, deviceId, reloadTick]);
 
   /**
-   * 작성·수정 공용. 일부러 낙관적으로 처리하지 않는다 —
+   * 새 답글은 insert, 수정은 답글 id로 update — 하나의 upsert로 묶으면, 조회 실패로 내 답글을 모르는 채
+   * 띄운 새 작성창이 기존 답글을 덮어쓴다(#121). 일부러 낙관적으로 처리하지 않는다 —
    * id · created_at · author_hash가 전부 서버 생성이고, 공감·삭제·수정기한 판정에 즉시 필요하다.
    * 임시 id를 발급해 나중에 맞추는 쪽이 코드도 실패 모드도 더 많다.
    */
   const saveReply = useCallback(
-    async (answerId: string, body: string): Promise<boolean> => {
+    async (
+      answerId: string,
+      body: string,
+      replyId: string | null,
+    ): Promise<SaveReplyOutcome> => {
       const trimmed = body.trim();
       // 답글에는 나만 보기 개념이 없으므로 별자리 미설정 사용자는 작성할 수 없다.
       // UI가 우회되더라도 null 공개 행이 생기지 않게 저장 경계에서도 차단한다.
-      if (!deviceId || !zodiacSign || trimmed.length === 0) return false;
+      if (!deviceId || !zodiacSign || trimmed.length === 0) return { status: 'failed' };
 
-      const saved = await upsertPublicReply(
-        answerId,
-        deviceId,
-        zodiacSign,
-        trimmed,
-      );
-      if (!saved) return false;
+      const result =
+        replyId === null
+          ? await insertPublicReply(answerId, deviceId, zodiacSign, trimmed)
+          : await updatePublicReply(replyId, deviceId, zodiacSign, trimmed);
 
-      setReplies((prev) => {
-        const idx = prev.findIndex((r) => r.id === saved.id);
-        if (idx === -1) return [...prev, saved];
-        const next = [...prev];
-        next[idx] = saved;
-        return next;
-      });
-      setMyReplyIdByAnswer((prev) => new Map(prev).set(answerId, saved.id));
-      return true;
+      if (result.status === 'saved') {
+        const saved = result.reply;
+        setReplies((prev) => {
+          const idx = prev.findIndex((r) => r.id === saved.id);
+          if (idx === -1) return [...prev, saved];
+          const next = [...prev];
+          next[idx] = saved;
+          return next;
+        });
+        setMyReplyIdByAnswer((prev) => new Map(prev).set(answerId, saved.id));
+        return { status: 'saved' };
+      }
+
+      if (result.status === 'missing') {
+        // 다른 기기에서 지워졌다. 목록에서도 빼야 새 답글 작성창이 열린다.
+        setReplies((prev) => prev.filter((r) => r.id !== replyId));
+        setMyReplyIdByAnswer((prev) => {
+          if (prev.get(answerId) !== replyId) return prev;
+          const next = new Map(prev);
+          next.delete(answerId);
+          return next;
+        });
+        return { status: 'missing' };
+      }
+
+      if (result.status === 'exists') {
+        // 화면이 모르던 내 답글이 서버에 있다. 받아 와서 목록과 내 답글 id에 반영한다.
+        let mine: Awaited<ReturnType<typeof fetchMyReply>> = null;
+        try {
+          mine = await fetchMyReply(answerId, deviceId);
+        } catch {
+          mine = null;
+        }
+        if (!mine) {
+          // 받아 오지 못했으면 전체를 다시 불러온다 — 성공하면 작성창이 닫힌다.
+          refetch();
+          return { status: 'exists', reply: null, hidden: false };
+        }
+        const { reply, hidden } = mine;
+        if (!hidden) {
+          setReplies((prev) =>
+            prev.some((r) => r.id === reply.id) ? prev : [...prev, reply],
+          );
+        }
+        setMyReplyIdByAnswer((prev) => new Map(prev).set(answerId, reply.id));
+        return { status: 'exists', reply, hidden };
+      }
+
+      return { status: 'failed' };
     },
-    [deviceId, zodiacSign],
+    [deviceId, zodiacSign, refetch],
   );
 
   /** 낙관적으로 지우고, 실패하면 원래 자리에 되돌린다. */

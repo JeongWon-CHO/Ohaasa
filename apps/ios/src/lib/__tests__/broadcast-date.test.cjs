@@ -365,6 +365,51 @@ for (const platform of ['ios', 'android']) {
     assert.equal(day, latest);
   });
 
+  test(platform + ' 답글 작성창은 새 답글이면 답글 id 없이, 수정이면 고치던 답글 id로 저장을 요청한다', async t => {
+    const rn = { Platform: {}, Pressable: 'Pressable', Text: 'Text', TextInput: 'TextInput', View: 'View', StyleSheet: { create: s => s } };
+    const { ReplyComposer } = load(src + 'components/daily-question/ReplyComposer.tsx', {
+      'react-native': rn, '@/src/constants/design': { colors: {}, radius: {}, spacing: {} },
+    });
+    const { ReplyThread } = load(src + 'components/daily-question/ReplyThread.tsx', {
+      'react-native': rn,
+      '@/src/constants/design': { colors: {}, radius: {}, spacing: {} },
+      '@/src/components/daily-question/ReplyComposer': { ReplyComposer },
+      '@/src/components/daily-question/ReplyItem': { ReplyItem: 'ReplyItem' },
+      '@ohaasa/shared/lib/questionAnswers': { canEditByCreatedAt: () => true },
+    });
+    const { useReplyDrafts } = load('hooks/useReplyDrafts.ts', { '../lib/questionAnswers': { canEditByCreatedAt: () => true } });
+    const reply = { id: 'r1', body: '원래 답글', created_at: '2026-12-21T00:00:00Z', author_hash: 'h' };
+    const saves = [];
+    let root, mineId = null;
+    function Feed() {
+      const d = useReplyDrafts('2026-12-21');
+      return React.createElement(ReplyThread, {
+        registerDraft: () => () => {}, replies: mineId ? [reply] : [], likedReplyIds: new Set(), myReplyId: mineId, canWrite: true,
+        draft: d.drafts.get('a1') ?? '', onChangeDraft: body => d.setDraft('a1', body),
+        edit: d.edits.get('a1') ?? null,
+        onStartEdit: r => d.startEdit('a1', r),
+        onChangeEdit: body => d.changeEdit('a1', body),
+        onEndEdit: () => d.endEdit('a1'),
+        onToggleLike() {}, onOpenModeration() {}, onRequestDelete() {},
+        onSave: async (...args) => { saves.push(args); return false; },
+      });
+    }
+    await React.act(async () => { root = renderer.create(React.createElement(Feed)); });
+    t.after(() => React.act(async () => root.unmount()));
+    const submit = () => root.root.findAllByType('Pressable').at(-1).props.onPress();
+
+    await React.act(async () => root.root.findByType('TextInput').props.onChangeText('새 답글'));
+    await React.act(submit);
+    assert.deepEqual(saves.at(-1), ['새 답글', null]);
+
+    mineId = 'r1';
+    await React.act(async () => root.update(React.createElement(Feed)));
+    await React.act(async () => root.root.findByType('ReplyItem').props.onEdit());
+    await React.act(async () => root.root.findByType('TextInput').props.onChangeText('고친 답글'));
+    await React.act(submit);
+    assert.deepEqual(saves.at(-1), ['고친 답글', 'r1']);
+  });
+
   test(platform + ' 답글 수정 중 스레드를 접은 채 기한이 지나면 펼치지 않아도 새 방송일로 넘어간다', async t => {
     const rn = { Platform: {}, Pressable: 'Pressable', Text: 'Text', TextInput: 'TextInput', View: 'View', StyleSheet: { create: s => s } };
     const { ReplyComposer } = load(src + 'components/daily-question/ReplyComposer.tsx', {
@@ -484,7 +529,7 @@ for (const platform of ['ios', 'android']) {
     const mine = { existing: { body: '내 답변', visibility: 'public', createdAt: date + 'T00:00:00Z' }, answerId: 'a-mine' };
     const world = {
       others: [], snapshot: undefined, fetchedFor: undefined,
-      myReplyIdByAnswer: new Map(), repliesByAnswer: new Map(), toasts: [], blocked: [], ...init,
+      myReplyIdByAnswer: new Map(), repliesByAnswer: new Map(), toasts: [], blocked: [], saves: [], ...init,
     };
     const feedAnswers = () => [
       ...(mine.answerId ? [{ id: mine.answerId, author_hash: 'h', body: '내 답변', zodiac_sign: 'aries', like_count: 0 }] : []),
@@ -519,7 +564,7 @@ for (const platform of ['ios', 'android']) {
       '@/src/hooks/useAnswerReplies': { useAnswerReplies: ids => ({
         repliesByAnswer: world.repliesByAnswer, likedReplyIds: new Set(), myReplyIdByAnswer: world.myReplyIdByAnswer, loaded: true, loading: false,
         fetchedFor: world.fetchedFor !== undefined ? world.fetchedFor : new Set(ids),
-        saveReply: async () => true, deleteReply: async () => true, toggleReplyLike() {}, reportReply: async () => ({ ok: true }), refetch() {},
+        saveReply: async (...args) => { world.saves.push(args); return typeof world.saveResult === 'function' ? world.saveResult(...args) : world.saveResult ?? { status: 'saved' }; }, deleteReply: async () => true, toggleReplyLike() {}, reportReply: async () => ({ ok: true }), refetch() {},
       }) },
       '@/src/hooks/useNewReplyBadge': { useNewReplyBadge: () => 0 },
       '@/src/hooks/useQuestionAnswerForm': { useQuestionAnswerForm: () => ({
@@ -532,6 +577,7 @@ for (const platform of ['ios', 'android']) {
       '@ohaasa/shared/hooks/useToast': { useToast: () => ({ showToast(m) { world.toasts.push(m); }, toastProps: {} }) },
       '@ohaasa/shared/hooks/useZodiac': { useZodiac: () => ({ zodiacSign: 'aries' }) },
       '@ohaasa/shared/lib/contentFilter': { CONTENT_FILTER_MESSAGE: '', containsObjectionableContent: () => false },
+      '@ohaasa/shared/lib/questionAnswers': { canEditByCreatedAt: createdAt => createdAt !== 'expired' },
       '@/src/lib/communityBlockQueue': { queueCommunityBlock: async () => {}, flushCommunityBlocks: async () => {} },
       '@ohaasa/shared/lib/storage': { getOrCreateDeviceId: async () => 'device' },
       setTimeout,
@@ -577,6 +623,78 @@ for (const platform of ['ios', 'android']) {
   });
 
   const other = { id: 'a-other', author_hash: 'h-other', body: '다른 답변', zodiac_sign: 'leo', like_count: 0 };
+
+  const known = (v, reply) => {
+    v.world.myReplyIdByAnswer = new Map([[reply.answer_id, reply.id]]);
+    v.world.repliesByAnswer = new Map([[reply.answer_id, [reply]]]);
+  };
+
+  test(platform + ' 새 답글이 기존 내 답글에 막히면 덮어쓰지 않고 쓰던 본문을 그 답글의 수정으로 옮긴다', async t => {
+    const existing = { id: 'r-old', answer_id: 'a-other', body: '예전 답글', created_at: '2026-12-21T01:00:00Z', author_hash: 'me', like_count: 0 };
+    const v = await mountQuestionView(t, { typeOnMine: false, world: { others: [other] } });
+    // 답글 조회가 실패해 내 답글을 모르는 상태 — 새 작성창이 열려 있다.
+    v.world.saveResult = () => { known(v, existing); return { status: 'exists', reply: existing, hidden: false }; };
+    await React.act(async () => v.thread('a-other').props.onChangeDraft('새로 쓴 답글'));
+    let ok;
+    await React.act(async () => { ok = await v.thread('a-other').props.onSave('새로 쓴 답글', null); });
+
+    assert.equal(ok, false);
+    assert.deepEqual(v.world.saves.at(-1), ['a-other', '새로 쓴 답글', null]);
+    assert.equal(v.thread('a-other').props.draft, '');
+    assert.equal(v.thread('a-other').props.edit.replyId, 'r-old');
+    assert.equal(v.thread('a-other').props.edit.body, '새로 쓴 답글');
+    assert.match(v.world.toasts.at(-1), /수정으로 옮겼어요/);
+    assert.equal(v.draftDates.at(-1), v.date);
+
+    // 옮긴 수정을 저장하면 그 답글 id로 고친다. 차단 정리용 작성자도 남아 있다.
+    await React.act(async () => { await v.thread('a-other').props.onSave('새로 쓴 답글', 'r-old'); });
+    assert.deepEqual(v.world.saves.at(-1), ['a-other', '새로 쓴 답글', 'r-old']);
+  });
+
+  test(platform + ' 막힌 기존 답글을 고칠 수 없거나 받아 오지 못하면 초안을 비우고 방송일을 놓아 준다', async t => {
+    const base = { id: 'r-old', answer_id: 'a-other', body: '예전 답글', created_at: '2026-12-21T01:00:00Z', author_hash: 'me', like_count: 0 };
+    for (const result of [
+      { status: 'exists', reply: { ...base, created_at: 'expired' }, hidden: false },
+      { status: 'exists', reply: base, hidden: true },
+      { status: 'exists', reply: null, hidden: false },
+    ]) {
+      const v = await mountQuestionView(t, { typeOnMine: false, world: { others: [other], saveResult: result } });
+      await React.act(async () => v.thread('a-other').props.onChangeDraft('새로 쓴 답글'));
+      assert.equal(v.draftDates.at(-1), v.date);
+      await React.act(async () => { await v.thread('a-other').props.onSave('새로 쓴 답글', null); });
+      assert.equal(v.thread('a-other').props.draft, '');
+      assert.equal(v.thread('a-other').props.edit, null);
+      assert.equal(v.world.toasts.at(-1), '이 답변에는 이미 남긴 답글이 있어요');
+      assert.equal(v.draftDates.at(-1), null);
+    }
+  });
+
+  test(platform + ' 고치던 답글이 다른 기기에서 지워졌으면 다시 만들지 않고 본문을 새 답글 초안으로 옮긴다', async t => {
+    const mineReply = { id: 'r-mine', answer_id: 'a-other', body: '원래 답글', created_at: '2026-12-21T01:00:00Z', author_hash: 'me', like_count: 0 };
+    const v = await mountQuestionView(t, { typeOnMine: false, world: { others: [other] } });
+    known(v, mineReply);
+    await v.rerender();
+    await React.act(async () => v.thread('a-other').props.onStartEdit(mineReply));
+    await React.act(async () => v.thread('a-other').props.onChangeEdit('고친 본문'));
+    v.world.saveResult = () => {
+      v.world.myReplyIdByAnswer = new Map();
+      v.world.repliesByAnswer = new Map();
+      return { status: 'missing' };
+    };
+    await React.act(async () => { await v.thread('a-other').props.onSave('고친 본문', 'r-mine'); });
+
+    assert.equal(v.thread('a-other').props.edit, null);
+    assert.equal(v.thread('a-other').props.draft, '고친 본문');
+    assert.match(v.world.toasts.at(-1), /삭제됐어요/);
+    assert.equal(v.draftDates.at(-1), v.date);
+
+    // 옮긴 초안에도 작성자가 기록돼, 같은 작성자의 다른 답변에서 차단해도 정리된다.
+    v.world.others = [other, { ...other, id: 'a-third' }];
+    await v.rerender();
+    await React.act(async () => v.answerCard('a-third').props.onOpenModeration());
+    await React.act(async () => { await root(v).findByType('AnswerModerationSheet').props.onBlock(); });
+    assert.equal(v.draftDates.at(-1), null);
+  });
 
   test(platform + ' 다른 사람 답변이 서버에서 사라지면 끝난 전체 조회에서만 초안을 정리한다', async t => {
     const v = await mountQuestionView(t, { typeOnMine: false, world: { others: [other] } });
@@ -877,4 +995,130 @@ test('답글 조회 함수는 실패를 빈 결과로 삼키지 않고 던진다
   });
   await assert.rejects(exports.fetchRepliesForAnswers(['a1']));
   await assert.rejects(exports.fetchMyReplyIds(['a1'], 'device'));
+});
+
+for (const platform of ['ios', 'android']) {
+  test(platform + ' 답글 저장은 새 답글은 insert, 수정은 update로 나누고 막힌 결과를 목록에 반영한다', async t => {
+    const calls = [];
+    let fetches = 0;
+    let insertResult, updateResult, mineResult;
+    const { useAnswerReplies } = load('../../../apps/' + platform + '/src/hooks/useAnswerReplies.ts', {
+      '@ohaasa/shared/lib/contentFilter': { containsObjectionableContent: () => false },
+      '@ohaasa/shared/lib/moderation': { getHiddenReplyIds: async () => new Set() },
+      '@ohaasa/shared/lib/supabase': {
+        REPLY_FETCH_LIMIT: 1000,
+        fetchRepliesForAnswers: async () => { fetches++; return []; },
+        fetchMyReplyIds: async () => new Map(),
+        fetchMyLikedReplyIds: async () => new Set(),
+        insertPublicReply: async (...args) => { calls.push(['insert', ...args]); return insertResult; },
+        updatePublicReply: async (...args) => { calls.push(['update', ...args]); return updateResult; },
+        fetchMyReply: async () => { if (mineResult instanceof Error) throw mineResult; return mineResult; },
+      },
+    });
+    let replies;
+    function Probe() { replies = useAnswerReplies(['a1'], 'device', 'aries', new Set()); return null; }
+    let root;
+    await React.act(async () => { root = renderer.create(React.createElement(Probe)); });
+    t.after(() => React.act(async () => root.unmount()));
+    const save = async (...args) => { let out; await React.act(async () => { out = await replies.saveReply(...args); }); return out; };
+    const reply = (id, body) => ({ id, answer_id: 'a1', body, author_hash: 'me', created_at: '2026-12-21T00:00:00Z' });
+
+    insertResult = { status: 'saved', reply: reply('r-new', '새 답글') };
+    assert.equal((await save('a1', ' 새 답글 ', null)).status, 'saved');
+    assert.equal(calls.at(-1).join('|'), 'insert|a1|device|aries|새 답글');
+    assert.equal(replies.myReplyIdByAnswer.get('a1'), 'r-new');
+
+    updateResult = { status: 'saved', reply: reply('r-new', '고친 답글') };
+    assert.equal((await save('a1', '고친 답글', 'r-new')).status, 'saved');
+    assert.equal(calls.at(-1).join('|'), 'update|r-new|device|aries|고친 답글');
+    assert.equal(replies.repliesByAnswer.get('a1').map(r => r.body).join(','), '고친 답글');
+
+    // 다른 기기에서 지워졌으면 목록과 내 답글 id에서 빼서 새 작성창이 열리게 한다.
+    updateResult = { status: 'missing' };
+    assert.equal((await save('a1', '또 고친 답글', 'r-new')).status, 'missing');
+    assert.equal(replies.myReplyIdByAnswer.has('a1'), false);
+    assert.equal(replies.repliesByAnswer.get('a1'), undefined);
+
+    // 몰랐던 내 답글에 막히면 받아 와서 반영한다. 숨겨진 답글은 목록에 넣지 않는다.
+    insertResult = { status: 'exists' };
+    mineResult = { reply: reply('r-old', '예전 답글'), hidden: false };
+    const exists = await save('a1', '새 답글', null);
+    assert.equal(exists.status, 'exists');
+    assert.equal(exists.reply.id, 'r-old');
+    assert.equal(replies.myReplyIdByAnswer.get('a1'), 'r-old');
+    assert.equal(replies.repliesByAnswer.get('a1').map(r => r.id).join(','), 'r-old');
+
+    await React.act(async () => root.update(React.createElement(Probe)));
+    mineResult = { reply: reply('r-hidden', '숨겨진 답글'), hidden: true };
+    await save('a1', '새 답글', null);
+    assert.equal(replies.myReplyIdByAnswer.get('a1'), 'r-hidden');
+    assert.equal(replies.repliesByAnswer.get('a1').some(r => r.id === 'r-hidden'), false);
+
+    // 받아 오지도 못하면 전체를 다시 불러온다.
+    const before = fetches;
+    mineResult = new Error('offline');
+    const unknown = await save('a1', '새 답글', null);
+    assert.equal(unknown.status, 'exists');
+    assert.equal(unknown.reply, null);
+    assert.equal(fetches, before + 1);
+  });
+}
+
+test('답글 저장 함수는 덮어쓰지 않는 insert와 내 답글만 고치는 update를 쓴다', async () => {
+  const source = readFileSync(path.resolve(__dirname, '../../../../../packages/shared/src/lib/supabase.ts'), 'utf8');
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  // 쿼리 체인을 기록하고, 마지막에 지정한 결과로 끝나는 가짜 클라이언트.
+  let calls = [];
+  let result;
+  const chain = new Proxy({}, {
+    get: (_, key) => key === 'then'
+      ? resolve => resolve(result)
+      : (...args) => { calls.push([key, ...args]); return chain; },
+  });
+  const exports = {};
+  vm.runInNewContext(outputText, {
+    exports,
+    process: { env: {} },
+    console: { warn() {}, log() {}, error() {} },
+    require: id => ({
+      '@supabase/supabase-js': { createClient: () => chain },
+      './storage': {},
+    })[id] ?? require(id),
+  });
+  const methods = () => calls.map(c => c[0]);
+
+  result = { data: { id: 'r1' }, error: null };
+  assert.equal((await exports.insertPublicReply('a1', 'device', 'aries', '본문')).status, 'saved');
+  assert.equal(methods().includes('upsert'), false);
+  assert.equal(methods().includes('insert'), true);
+
+  calls = [];
+  result = { data: null, error: { code: '23505', message: 'duplicate key' } };
+  assert.equal((await exports.insertPublicReply('a1', 'device', 'aries', '본문')).status, 'exists');
+  result = { data: null, error: { code: '08006', message: 'offline' } };
+  assert.equal((await exports.insertPublicReply('a1', 'device', 'aries', '본문')).status, 'failed');
+
+  calls = [];
+  result = { data: null, error: null };
+  assert.equal((await exports.updatePublicReply('r1', 'device', 'aries', '본문')).status, 'missing');
+  assert.equal(methods().includes('upsert'), false);
+  const filters = calls.filter(c => c[0] === 'eq').map(c => c.slice(1).join('='));
+  assert.equal(filters.sort().join(','), 'device_id=device,id=r1');
+  assert.equal(JSON.stringify(calls.find(c => c[0] === 'update')[1]), JSON.stringify({ zodiac_sign: 'aries', body: '본문' }));
+  result = { data: { id: 'r1' }, error: null };
+  assert.equal((await exports.updatePublicReply('r1', 'device', 'aries', '본문')).status, 'saved');
+
+  // 내 답글 조회는 device_id를 select하지 않고, 숨김 여부만 따로 돌려준다.
+  calls = [];
+  result = { data: { id: 'r1', answer_id: 'a1', body: '본문', hidden_at: '2026-12-21T00:00:00Z' }, error: null };
+  const mine = await exports.fetchMyReply('a1', 'device');
+  assert.equal(mine.hidden, true);
+  assert.equal('hidden_at' in mine.reply, false);
+  assert.equal(calls.find(c => c[0] === 'select')[1].includes('device_id'), false);
+  result = { data: null, error: null };
+  assert.equal(await exports.fetchMyReply('a1', 'device'), null);
+  result = { data: null, error: { message: 'offline' } };
+  await assert.rejects(exports.fetchMyReply('a1', 'device'));
 });

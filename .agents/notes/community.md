@@ -18,6 +18,7 @@
 - `question_answers`: `unique(question_date, device_id)` — 기기당 하루 1개. 작성·수정은 `upsert(onConflict: 'question_date,device_id')`.
   - **`ON CONFLICT DO UPDATE`여야 답글이 산다.** delete + insert로 바꾸면 수정할 때마다 답글이 cascade로 날아간다.
 - `question_answer_replies`: `unique(answer_id, device_id)` — 원글 하나에 기기당 답글 1개. 1단계만(답글의 답글 없음). 부모 삭제 시 cascade.
+  - **답글은 upsert하지 않는다.** 새 답글은 `insertPublicReply`(이미 있으면 23505 → `exists`), 수정은 `updatePublicReply`(답글 id + `device_id` 일치 행만, 없으면 `missing`). 하나의 upsert로 묶으면 답글 조회 실패로 내 답글을 모르는 채 띄운 새 작성창이 기존 답글을 덮어쓴다(#121). `id`를 유지하는 UPDATE라 공감은 수정해도 남는다.
 - `like_count` · `report_count`는 트리거(`sync_*`)가 동기화한다. 클라이언트가 증감하지 않는다.
 - 신고 테이블은 anon에게 **INSERT만**. 기기당 1건(PK `(answer_id, device_id)`), 중복은 23505 → 앱은 성공으로 처리. "내가 신고한 글"은 `moderation.ts`가 로컬에 기억한다.
 - **자동 숨김**: `report_count`가 임계값에 닿으면 `hidden_at`이 세팅된다(답변 4 · 답글 3). 답글이 낮은 이유는 접힌 영역이라 노출이 적어서다.
@@ -68,7 +69,9 @@
 - **`reply_count` 비정규화 컬럼을 두지 않는다.** 배지는 "이 기기에 보이는 답글 수"여야 하는데 차단·로컬 숨김은 서버가 모른다. 하루치를 `fetchRepliesForAnswers(answerIds)` 한 번으로 받아 배지와 목록을 같은 배열에서 뽑는다.
 - **이 설계는 피드 무페이지네이션 전제다.** `ANSWER_FETCH_LIMIT` · `REPLY_FETCH_LIMIT = 1000`이 한계선(도달 시 `console.warn`). 하루 답변이 ~400개를 넘으면 그 전에 `.in()`의 UUID 배열이 URL 길이 한계에 걸린다. 페이지네이션을 하면 답글은 지연 로딩, 배지용 `reply_count`가 다시 필요해진다.
 - `fetchMyReplyIds`는 `hidden_at`을 **필터하지 않는다** — 숨겨진 내 답글이 있는데 작성창을 다시 열어주면 숨김을 우회한다. "숨겨졌어요 + 삭제" 안내만 남긴다.
-- **저장은 낙관적이지 않다**(`saveReply`) — `id` · `created_at` · `author_hash`가 서버 생성이라 `.select().single()`로 받아 끼운다. 삭제·공감·신고는 낙관적 + 롤백.
+- **저장은 낙관적이지 않다**(`saveReply(answerId, body, replyId)`) — `id` · `created_at` · `author_hash`가 서버 생성이라 `.select()`로 받아 끼운다. 삭제·공감·신고는 낙관적 + 롤백. 작성창은 새 답글이면 `replyId` 없이, 수정이면 고치던 답글 id로 저장한다.
+  - `exists`: `fetchMyReply`로 기존 내 답글을 받아 목록·내 답글 id에 반영한다(숨겨진 답글은 목록에 넣지 않는다). 화면은 그 답글이 수정 가능하면 쓰던 본문을 그 답글의 수정으로 옮겨 사용자가 직접 저장하게 하고, 기한이 지났거나 숨겨졌거나 받아 오지 못했으면(이때는 `refetch`) 초안을 비우고 안내한다 — 새 답글은 더 쓸 수 없고, 남기면 보이지 않는 초안이 방송일을 붙잡는다.
+  - `missing`: 다른 기기에서 지운 답글이다. 다시 만들지 않고 목록에서 빼며, 화면은 고치던 본문을 새 답글 초안으로 옮긴다.
 - **본문 100자가 두 곳에** — SQL `check`와 `ReplyComposer.MAX_LENGTH`. 어긋나면 서버 거절이 `console.warn`으로만 남는다.
 - **당겨서 새로고침**은 커뮤니티 단계에만. `refreshing`을 내릴 때 `sawBusyRef`를 거치는 이유: `refetch`는 tick만 올리는 동기 함수라 그 렌더의 `feedLoading`이 아직 `false`다.
 - **키보드**: `TouchableWithoutFeedback onPress={Keyboard.dismiss}`는 `step === "answer"` 분기만 감싼다. iOS는 `behavior="padding"`이 포커스된 입력창을 스크롤해주지 않아 `measureInWindow` + `scrollTo`로 올린다. `androidKeyboardHeight`(Android 전용 패딩)와 `keyboardHeightRef`를 섞으면 iOS에서 이중 패딩.
