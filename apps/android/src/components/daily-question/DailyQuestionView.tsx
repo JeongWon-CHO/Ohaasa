@@ -123,6 +123,7 @@ export function DailyQuestionView({
     endEdit: endReplyEdit,
     endEditByReply,
     clearDraft: clearReplyDraft,
+    clearByAuthor: clearReplyDraftsByAuthor,
     hasDrafts: hasReplyDrafts,
   } = useReplyDrafts(questionDate);
 
@@ -166,6 +167,7 @@ export function DailyQuestionView({
 
   const {
     answers,
+    snapshot: feedSnapshot,
     likedIds,
     myAnswerId,
     toggleLike,
@@ -209,12 +211,54 @@ export function DailyQuestionView({
     myReplyIdByAnswer,
     loaded: repliesLoaded,
     loading: repliesLoading,
+    fetchedFor: repliesFetchedFor,
     saveReply,
     deleteReply,
     toggleReplyLike,
     reportReply,
     refetch: refetchReplies,
   } = useAnswerReplies(answerIds, deviceId, zodiacSign ?? null, blockedAuthors);
+
+  // 화면에 다시 나타날 수 없는 답변·답글에 걸린 초안은 보이지 않으면서 방송일만 붙잡는다.
+  // 끝난 조회 결과로만 판단한다 — 새로고침·범위 변경 중에 목록이 잠깐 비었다고 지우면 초안이 유실된다.
+  useEffect(() => {
+    // 서버에서 지워졌거나 숨겨진 답변. 전체 범위이고 잘리지 않은 결과에서만 "없다"를 믿는다.
+    // 내 답변은 빼고 본다 — 신고 누적으로 숨겨지면 공개 목록에서는 빠지지만 내 답변 카드와
+    // 그 스레드는 그대로 보인다(myAnswerId 조회는 hidden_at을 거르지 않는다).
+    if (
+      feedSnapshot?.date === questionDate &&
+      feedSnapshot.scope === 'all' &&
+      feedSnapshot.complete
+    ) {
+      for (const answerId of new Set([...replyDrafts.keys(), ...replyEdits.keys()])) {
+        if (answerId !== myAnswerId && !feedSnapshot.ids.has(answerId)) {
+          clearReplyDraft(answerId);
+        }
+      }
+    }
+    // 다른 기기에서 지웠거나 신고 누적으로 숨겨진 내 답글의 수정.
+    if (repliesFetchedFor) {
+      for (const [answerId, edit] of replyEdits) {
+        if (!repliesFetchedFor.has(answerId)) continue;
+        const stillMine = myReplyIdByAnswer.get(answerId) === edit.replyId;
+        const visible = (repliesByAnswer.get(answerId) ?? []).some(
+          (r) => r.id === edit.replyId,
+        );
+        if (!stillMine || !visible) endReplyEdit(answerId);
+      }
+    }
+  }, [
+    feedSnapshot,
+    myAnswerId,
+    questionDate,
+    replyDrafts,
+    replyEdits,
+    repliesFetchedFor,
+    myReplyIdByAnswer,
+    repliesByAnswer,
+    clearReplyDraft,
+    endReplyEdit,
+  ]);
 
   const { showToast, toastProps } = useToast();
 
@@ -307,6 +351,11 @@ export function DailyQuestionView({
 
   function handleBlock() {
     if (!moderationTarget) return;
+    // blockAuthor는 빈 해시를 조용히 무시한다. 확인 없이 진행하면 차단되지 않았는데 완료 안내가 뜬다.
+    if (!moderationTarget.authorHash) {
+      showToast('작성자 정보를 확인하지 못했어요. 새로고침 후 다시 시도해 주세요');
+      return;
+    }
     // 답변·답글이 같은 차단 Set(useAnswerFeed 소유)을 보므로 한 번 호출로 양쪽이 함께 사라진다.
     blockAuthor(moderationTarget.authorHash);
     clearDraftsByAuthor(moderationTarget);
@@ -315,11 +364,10 @@ export function DailyQuestionView({
   }
 
   // 차단한 작성자의 답변은 모두 사라지므로 거기 달던 답글 초안도 함께 버린다.
+  // 필터·탭 때문에 지금 피드에 없는 같은 작성자의 답변도 있어 초안에 기록해 둔 작성자로 찾는다.
   function clearDraftsByAuthor(target: ModerationTarget) {
     if (target.kind === 'answer') clearReplyDraft(target.id);
-    for (const answer of answers) {
-      if (answer.author_hash === target.authorHash) clearReplyDraft(answer.id);
-    }
+    clearReplyDraftsByAuthor(target.authorHash);
   }
 
   function handleToggleReplies(answerId: string) {
@@ -648,9 +696,13 @@ export function DailyQuestionView({
                               <ReplyThread
                                 registerDraft={registerDraft}
                                 draft={replyDrafts.get(answer.id) ?? ''}
-                                onChangeDraft={(body) => setReplyDraft(answer.id, body)}
+                                onChangeDraft={(body) =>
+                                  setReplyDraft(answer.id, body, answer.author_hash)
+                                }
                                 edit={replyEdits.get(answer.id) ?? null}
-                                onStartEdit={(reply) => startReplyEdit(answer.id, reply)}
+                                onStartEdit={(reply) =>
+                                  startReplyEdit(answer.id, reply, answer.author_hash)
+                                }
                                 onChangeEdit={(body) => changeReplyEdit(answer.id, body)}
                                 onEndEdit={() => endReplyEdit(answer.id)}
                                 replies={replies}

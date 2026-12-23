@@ -17,6 +17,7 @@ import {
   upsertPublicReply,
   type PublicReply,
   type ReportResult,
+  REPLY_FETCH_LIMIT,
 } from '@ohaasa/shared/lib/supabase';
 
 type UseAnswerRepliesResult = {
@@ -32,6 +33,11 @@ type UseAnswerRepliesResult = {
    */
   loaded: boolean;
   loading: boolean;
+  /**
+   * 지금 들고 있는 답글·내 답글 id가 어느 답변들로 조회한 결과인지. 조회 중이거나
+   * 상한에 걸려 잘렸으면 null이다. 여기 포함된 답변에 대해서만 "내 답글이 없다"를 믿을 수 있다.
+   */
+  fetchedFor: ReadonlySet<string> | null;
   /** 작성·수정 공용. 성공하면 목록에 즉시 반영된다(refetch 없음). */
   saveReply: (answerId: string, body: string) => Promise<boolean>;
   deleteReply: (replyId: string) => Promise<boolean>;
@@ -65,6 +71,7 @@ export function useAnswerReplies(
   const [hiddenReplyIds, setHiddenReplyIds] = useState<Set<string>>(new Set());
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [fetchedFor, setFetchedFor] = useState<ReadonlySet<string> | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
 
   const refetch = useCallback(() => setReloadTick((n) => n + 1), []);
@@ -92,21 +99,33 @@ export function useAnswerReplies(
       setReplies([]);
       setLikedReplyIds(new Set());
       setMyReplyIdByAnswer(new Map());
+      setFetchedFor(new Set());
       setLoading(false);
       return;
     }
 
     let cancelled = false;
     setLoading(true);
+    setFetchedFor(null);
 
     (async () => {
-      const [list, mine] = await Promise.all([
-        fetchRepliesForAnswers(ids),
-        fetchMyReplyIds(ids, deviceId),
-      ]);
+      let list: PublicReply[];
+      let mine: Map<string, string>;
+      try {
+        [list, mine] = await Promise.all([
+          fetchRepliesForAnswers(ids),
+          fetchMyReplyIds(ids, deviceId),
+        ]);
+      } catch {
+        // 실패하면 직전 답글을 그대로 두고 fetchedFor는 비워 둔다 — 빈 결과로 바꾸면
+        // 배지가 0이 되고, 화면은 내 답글이 지워진 것으로 보고 수정 초안을 정리한다.
+        if (!cancelled) setLoading(false);
+        return;
+      }
       if (cancelled) return;
       setReplies(list);
       setMyReplyIdByAnswer(mine);
+      setFetchedFor(list.length < REPLY_FETCH_LIMIT ? new Set(ids) : null);
 
       const liked = await fetchMyLikedReplyIds(
         list.map((r) => r.id),
@@ -281,6 +300,7 @@ export function useAnswerReplies(
     myReplyIdByAnswer,
     loaded,
     loading,
+    fetchedFor,
     saveReply,
     deleteReply,
     toggleReplyLike,

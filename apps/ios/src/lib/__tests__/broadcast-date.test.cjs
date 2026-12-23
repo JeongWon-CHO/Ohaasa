@@ -475,9 +475,21 @@ for (const platform of ['ios', 'android']) {
   });
 
   // 화면 배선까지 본다 — 하위 컴포넌트와 데이터 훅만 스텁이고 DailyQuestionView·초안·방송일 훅은 실제 코드다.
-  async function mountQuestionView(t) {
+  const root = v => v.root.root;
+
+  // world: 피드·답글 조회 결과. 바꾼 뒤 rerender()하면 훅이 새 결과를 돌려준 것처럼 다시 그린다.
+  // snapshot을 지정하지 않으면 지금 목록 그대로 끝난 전체 조회로 본다.
+  async function mountQuestionView(t, { typeOnMine = true, world: init = {} } = {}) {
     const date = '2026-12-21';
     const mine = { existing: { body: '내 답변', visibility: 'public', createdAt: date + 'T00:00:00Z' }, answerId: 'a-mine' };
+    const world = {
+      others: [], snapshot: undefined, fetchedFor: undefined,
+      myReplyIdByAnswer: new Map(), repliesByAnswer: new Map(), toasts: [], blocked: [], ...init,
+    };
+    const feedAnswers = () => [
+      ...(mine.answerId ? [{ id: mine.answerId, author_hash: 'h', body: '내 답변', zodiac_sign: 'aries', like_count: 0 }] : []),
+      ...world.others,
+    ];
     const draftDates = [];
     const explicit = {
       'react': React,
@@ -498,12 +510,15 @@ for (const platform of ['ios', 'android']) {
       '@/src/constants/design': { colors: {}, spacing: {}, gradients: { screen: ['#fff', '#fff'] } },
       '@ohaasa/shared/constants/dailyQuestions': { getQuestionByDate: () => '질문' },
       '@ohaasa/shared/hooks/useAnswerFeed': { useAnswerFeed: () => ({
-        answers: mine.answerId ? [{ id: mine.answerId, author_hash: 'h', body: '내 답변', zodiac_sign: 'aries', like_count: 0 }] : [],
+        answers: feedAnswers(),
+        snapshot: world.snapshot !== undefined ? world.snapshot
+          : { date, scope: 'all', ids: new Set(feedAnswers().map(a => a.id)), complete: true },
         likedIds: new Set(), myAnswerId: mine.answerId, toggleLike() {}, report: async () => ({ ok: true }),
-        blockAuthor() {}, blockedAuthors: new Set(), loading: false, error: null, likesStatus: 'ready', refetch() {},
+        blockAuthor(hash) { world.blocked.push(hash); }, blockedAuthors: new Set(), loading: false, error: null, likesStatus: 'ready', refetch() {},
       }) },
-      '@/src/hooks/useAnswerReplies': { useAnswerReplies: () => ({
-        repliesByAnswer: new Map(), likedReplyIds: new Set(), myReplyIdByAnswer: new Map(), loaded: true, loading: false,
+      '@/src/hooks/useAnswerReplies': { useAnswerReplies: ids => ({
+        repliesByAnswer: world.repliesByAnswer, likedReplyIds: new Set(), myReplyIdByAnswer: world.myReplyIdByAnswer, loaded: true, loading: false,
+        fetchedFor: world.fetchedFor !== undefined ? world.fetchedFor : new Set(ids),
         saveReply: async () => true, deleteReply: async () => true, toggleReplyLike() {}, reportReply: async () => ({ ok: true }), refetch() {},
       }) },
       '@/src/hooks/useNewReplyBadge': { useNewReplyBadge: () => 0 },
@@ -514,7 +529,7 @@ for (const platform of ['ios', 'android']) {
         save: async () => { mine.existing = { ...mine.existing, visibility: 'private' }; mine.answerId = null; return mine.existing; },
         remove: async () => { mine.existing = null; mine.answerId = null; return true; },
       }) },
-      '@ohaasa/shared/hooks/useToast': { useToast: () => ({ showToast() {}, toastProps: {} }) },
+      '@ohaasa/shared/hooks/useToast': { useToast: () => ({ showToast(m) { world.toasts.push(m); }, toastProps: {} }) },
       '@ohaasa/shared/hooks/useZodiac': { useZodiac: () => ({ zodiacSign: 'aries' }) },
       '@ohaasa/shared/lib/contentFilter': { CONTENT_FILTER_MESSAGE: '', containsObjectionableContent: () => false },
       '@/src/lib/communityBlockQueue': { queueCommunityBlock: async () => {}, flushCommunityBlocks: async () => {} },
@@ -527,16 +542,20 @@ for (const platform of ['ios', 'android']) {
     });
     const { DailyQuestionView } = load(src + 'components/daily-question/DailyQuestionView.tsx', modules);
     let root;
-    await React.act(async () => {
-      root = renderer.create(React.createElement(DailyQuestionView, {
-        date, chrome: 'tab', onDraftDateChange: d => draftDates.push(d),
-      }));
+    const element = () => React.createElement(DailyQuestionView, {
+      date, chrome: 'tab', onDraftDateChange: d => draftDates.push(d),
     });
+    await React.act(async () => { root = renderer.create(element()); });
     t.after(() => React.act(async () => root.unmount()));
+    const rerender = () => React.act(async () => root.update(element()));
     const card = () => root.root.findByType('MyAnswerCard');
-    await React.act(async () => card().props.replies.thread.props.onChangeDraft('내 답변에 단 답글 초안'));
-    assert.equal(draftDates.at(-1), date);
-    return { root, card, draftDates };
+    const answerCard = id => root.root.findAll(n => n.type === 'AnswerCard' && n.props.answer.id === id)[0];
+    const thread = id => answerCard(id).findByType('ReplyThread');
+    if (typeOnMine) {
+      await React.act(async () => card().props.replies.thread.props.onChangeDraft('내 답변에 단 답글 초안'));
+      assert.equal(draftDates.at(-1), date);
+    }
+    return { root, card, thread, answerCard, draftDates, world, rerender, date };
   }
 
   test(platform + ' 답글 초안이 남은 내 답변을 삭제하면 방송일을 해제한다', async t => {
@@ -556,4 +575,306 @@ for (const platform of ['ios', 'android']) {
     await React.act(async () => { await button.props.onPress(); });
     assert.equal(draftDates.at(-1), null);
   });
+
+  const other = { id: 'a-other', author_hash: 'h-other', body: '다른 답변', zodiac_sign: 'leo', like_count: 0 };
+
+  test(platform + ' 다른 사람 답변이 서버에서 사라지면 끝난 전체 조회에서만 초안을 정리한다', async t => {
+    const v = await mountQuestionView(t, { typeOnMine: false, world: { others: [other] } });
+    await React.act(async () => v.thread('a-other').props.onChangeDraft('남의 답변에 단 초안'));
+    assert.equal(v.draftDates.at(-1), v.date);
+
+    // 새로고침 중: 목록이 비고 조회 결과가 없다.
+    v.world.others = [];
+    v.world.snapshot = null;
+    await v.rerender();
+    assert.equal(v.draftDates.at(-1), v.date);
+
+    // 별자리 필터 결과: 범위 밖이라 없을 뿐이다.
+    v.world.snapshot = { date: v.date, scope: 'aries', ids: new Set(['a-mine']), complete: true };
+    await v.rerender();
+    assert.equal(v.draftDates.at(-1), v.date);
+
+    // 상한에 걸려 잘린 전체 결과도 믿지 않는다.
+    v.world.snapshot = { date: v.date, scope: 'all', ids: new Set(['a-mine']), complete: false };
+    await v.rerender();
+    assert.equal(v.draftDates.at(-1), v.date);
+
+    // 끝난 전체 조회에 없으면 서버에서 지워졌거나 숨겨진 것이다.
+    v.world.snapshot = { date: v.date, scope: 'all', ids: new Set(['a-mine']), complete: true };
+    await v.rerender();
+    assert.equal(v.draftDates.at(-1), null);
+  });
+
+  test(platform + ' 차단하면 지금 필터 밖에 있는 같은 작성자 답변의 초안도 정리한다', async t => {
+    const third = { ...other, id: 'a-third', body: '같은 작성자의 다른 답변' };
+    const v = await mountQuestionView(t, { typeOnMine: false, world: { others: [other] } });
+    await React.act(async () => v.thread('a-other').props.onChangeDraft('필터 밖으로 사라질 초안'));
+
+    // 필터를 바꿔 a-other는 목록에서 빠지고, 같은 작성자의 a-third만 보인다.
+    v.world.others = [third];
+    v.world.snapshot = { date: v.date, scope: 'leo', ids: new Set(['a-third']), complete: true };
+    await v.rerender();
+    assert.equal(v.draftDates.at(-1), v.date);
+
+    await React.act(async () => v.answerCard('a-third').props.onOpenModeration());
+    await React.act(async () => { await root(v).findByType('AnswerModerationSheet').props.onBlock(); });
+    assert.deepEqual(v.world.blocked, ['h-other']);
+    assert.equal(v.draftDates.at(-1), null);
+  });
+
+  test(platform + ' 다른 기기에서 지운 내 답글의 수정은 끝난 답글 조회에서만 정리한다', async t => {
+    const reply = { id: 'r1', answer_id: 'a-other', body: '내 답글', created_at: '2026-12-21T00:00:00Z', author_hash: 'h' };
+    const v = await mountQuestionView(t, { typeOnMine: false, world: {
+      others: [other],
+      myReplyIdByAnswer: new Map([['a-other', 'r1']]),
+      repliesByAnswer: new Map([['a-other', [reply]]]),
+    } });
+    await React.act(async () => v.thread('a-other').props.onStartEdit(reply));
+    assert.equal(v.draftDates.at(-1), v.date);
+
+    // 답글을 다시 불러오는 중: 직전 결과를 믿을 수 없다.
+    v.world.fetchedFor = null;
+    v.world.myReplyIdByAnswer = new Map();
+    v.world.repliesByAnswer = new Map();
+    await v.rerender();
+    assert.equal(v.draftDates.at(-1), v.date);
+
+    // 조회가 끝났는데 내 답글이 없다.
+    v.world.fetchedFor = undefined;
+    await v.rerender();
+    assert.equal(v.draftDates.at(-1), null);
+  });
+
+  test(platform + ' 신고 누적으로 숨겨진 내 답글의 수정은 스레드를 접어 둬도 정리한다', async t => {
+    const reply = { id: 'r1', answer_id: 'a-other', body: '내 답글', created_at: '2026-12-21T00:00:00Z', author_hash: 'h' };
+    const v = await mountQuestionView(t, { typeOnMine: false, world: {
+      others: [other],
+      myReplyIdByAnswer: new Map([['a-other', 'r1']]),
+      repliesByAnswer: new Map([['a-other', [reply]]]),
+    } });
+    await React.act(async () => v.thread('a-other').props.onStartEdit(reply));
+    // 내 답글 id는 그대로지만 목록에서는 빠진다(fetchMyReplyIds는 hidden_at을 거르지 않는다).
+    v.world.repliesByAnswer = new Map();
+    await v.rerender();
+    assert.equal(v.draftDates.at(-1), null);
+  });
+
+  test(platform + ' 신고 누적으로 숨겨진 내 답변의 초안과 수정은 정리하지 않는다', async t => {
+    const myReply = { id: 'r9', answer_id: 'a-mine', body: '내 답변에 단 내 답글', created_at: '2026-12-21T00:00:00Z', author_hash: 'h' };
+    const v = await mountQuestionView(t, { world: {
+      myReplyIdByAnswer: new Map([['a-mine', 'r9']]),
+      repliesByAnswer: new Map([['a-mine', [myReply]]]),
+    } });
+    // 공개 목록(hidden_at IS NULL)에서는 빠졌지만 myAnswerId는 그대로다.
+    v.world.snapshot = { date: v.date, scope: 'all', ids: new Set(), complete: true };
+    await v.rerender();
+    assert.equal(v.card().props.replies.thread.props.draft, '내 답변에 단 답글 초안');
+    assert.equal(v.draftDates.at(-1), v.date);
+
+    await React.act(async () => v.card().props.replies.thread.props.onStartEdit(myReply));
+    await v.rerender();
+    assert.equal(v.card().props.replies.thread.props.edit?.replyId, 'r9');
+  });
+
+  test(platform + ' 답글 조회 대상이 아닌 답변의 수정과 다른 날짜의 피드 결과로는 정리하지 않는다', async t => {
+    const reply = { id: 'r1', answer_id: 'a-other', body: '내 답글', created_at: '2026-12-21T00:00:00Z', author_hash: 'h' };
+    const v = await mountQuestionView(t, { typeOnMine: false, world: {
+      others: [other],
+      myReplyIdByAnswer: new Map([['a-other', 'r1']]),
+      repliesByAnswer: new Map([['a-other', [reply]]]),
+    } });
+    await React.act(async () => v.thread('a-other').props.onStartEdit(reply));
+
+    // 필터로 a-other가 빠져 답글 조회 대상에도 없다. 내 답글이 안 보이는 건 조회하지 않았기 때문이다.
+    v.world.fetchedFor = new Set(['a-mine']);
+    v.world.myReplyIdByAnswer = new Map();
+    v.world.repliesByAnswer = new Map();
+    // 이전 날짜의 전체 결과는 지금 질문의 근거가 아니다.
+    v.world.snapshot = { date: '2026-12-20', scope: 'all', ids: new Set(['a-mine']), complete: true };
+    await v.rerender();
+    assert.equal(v.draftDates.at(-1), v.date);
+  });
+
+  test(platform + ' 수정을 시작할 때 기록한 작성자로 필터 밖 답변의 수정도 차단 시 정리한다', async t => {
+    const third = { ...other, id: 'a-third', body: '같은 작성자의 다른 답변' };
+    const reply = { id: 'r1', answer_id: 'a-other', body: '내 답글', created_at: '2026-12-21T00:00:00Z', author_hash: 'h' };
+    const v = await mountQuestionView(t, { typeOnMine: false, world: {
+      others: [other],
+      myReplyIdByAnswer: new Map([['a-other', 'r1']]),
+      repliesByAnswer: new Map([['a-other', [reply]]]),
+    } });
+    await React.act(async () => v.thread('a-other').props.onStartEdit(reply));
+    v.world.others = [third];
+    v.world.snapshot = { date: v.date, scope: 'leo', ids: new Set(['a-third']), complete: true };
+    v.world.fetchedFor = new Set(['a-mine', 'a-third']);
+    await v.rerender();
+    assert.equal(v.draftDates.at(-1), v.date);
+
+    await React.act(async () => v.answerCard('a-third').props.onOpenModeration());
+    await React.act(async () => { await root(v).findByType('AnswerModerationSheet').props.onBlock(); });
+    assert.equal(v.draftDates.at(-1), null);
+  });
+
+  if (platform === 'android') {
+    test('android 작성자 해시가 비어 있으면 차단하지 않고 안내하며 초안을 지우지 않는다', async t => {
+      const anonymous = { ...other, id: 'a-anon', author_hash: '' };
+      const v = await mountQuestionView(t, { typeOnMine: false, world: { others: [other, anonymous] } });
+      await React.act(async () => v.thread('a-other').props.onChangeDraft('지켜야 할 초안'));
+      await React.act(async () => v.answerCard('a-anon').props.onOpenModeration());
+      await React.act(async () => { await root(v).findByType('AnswerModerationSheet').props.onBlock(); });
+      assert.deepEqual(v.world.blocked, []);
+      assert.match(v.world.toasts.at(-1), /작성자 정보를 확인하지 못했어요/);
+      assert.equal(v.draftDates.at(-1), v.date);
+    });
+  }
 }
+
+// 화면 테스트는 피드·답글 훅을 모킹하므로, 훅이 "끝난 조회"만 스냅샷으로 내보내는지 따로 본다.
+function deferred() {
+  let resolve;
+  const promise = new Promise(r => { resolve = r; });
+  return { promise, resolve };
+}
+
+test('피드 스냅샷은 끝난 조회에만 생기고 상한에 걸리면 완전하지 않다고 표시한다', async t => {
+  const pending = [];
+  const { useAnswerFeed } = load('hooks/useAnswerFeed.ts', {
+    '../lib/moderation': { getBlockedAuthors: async () => new Set(), getHiddenAnswerIds: async () => new Set() },
+    '../lib/supabase': {
+      ANSWER_FETCH_LIMIT: 2,
+      fetchPublicAnswers: () => { const d = deferred(); pending.push(d); return d.promise; },
+      fetchMyAnswerId: async () => null,
+      fetchMyLikedAnswerIds: async () => new Set(),
+    },
+  });
+  let feed;
+  function Probe({ scope }) { feed = useAnswerFeed('2026-12-21', scope, 'latest', 'device'); return null; }
+  let root;
+  await React.act(async () => { root = renderer.create(React.createElement(Probe, { scope: 'all' })); });
+  t.after(() => React.act(async () => root.unmount()));
+  assert.equal(feed.snapshot, null);
+
+  await React.act(async () => pending.at(-1).resolve([{ id: 'a1', author_hash: 'h1' }]));
+  assert.deepEqual([...feed.snapshot.ids], ['a1']);
+  assert.equal(feed.snapshot.scope, 'all');
+  assert.equal(feed.snapshot.complete, true);
+
+  // 다시 불러오는 동안에는 직전 결과를 내보내지 않는다.
+  await React.act(async () => feed.refetch());
+  assert.equal(feed.snapshot, null);
+  await React.act(async () => pending.at(-1).resolve([{ id: 'a1', author_hash: 'h1' }, { id: 'a2', author_hash: 'h2' }]));
+  assert.equal(feed.snapshot.complete, false);
+
+  // 범위를 바꾸면 그 범위의 조회가 끝날 때까지 비운다.
+  await React.act(async () => root.update(React.createElement(Probe, { scope: 'leo' })));
+  assert.equal(feed.snapshot, null);
+  await React.act(async () => pending.at(-1).resolve([]));
+  assert.equal(feed.snapshot.scope, 'leo');
+});
+
+for (const platform of ['ios', 'android']) {
+  test(platform + ' 답글 조회 대상은 끝난 조회에만 생기고 상한에 걸리면 비운다', async t => {
+    const pending = [];
+    const { useAnswerReplies } = load('../../../apps/' + platform + '/src/hooks/useAnswerReplies.ts', {
+      '@ohaasa/shared/lib/contentFilter': { containsObjectionableContent: () => false },
+      '@ohaasa/shared/lib/moderation': { getHiddenReplyIds: async () => new Set() },
+      '@ohaasa/shared/lib/supabase': {
+        REPLY_FETCH_LIMIT: 2,
+        fetchRepliesForAnswers: () => { const d = deferred(); pending.push(d); return d.promise; },
+        fetchMyReplyIds: async () => new Map(),
+        fetchMyLikedReplyIds: async () => new Set(),
+      },
+    });
+    let replies;
+    function Probe({ ids }) { replies = useAnswerReplies(ids, 'device', 'aries', new Set()); return null; }
+    let root;
+    await React.act(async () => { root = renderer.create(React.createElement(Probe, { ids: ['a1'] })); });
+    t.after(() => React.act(async () => root.unmount()));
+    assert.equal(replies.fetchedFor, null);
+
+    await React.act(async () => pending.at(-1).resolve([]));
+    assert.deepEqual([...replies.fetchedFor], ['a1']);
+
+    await React.act(async () => root.update(React.createElement(Probe, { ids: ['a1', 'a2'] })));
+    assert.equal(replies.fetchedFor, null);
+    await React.act(async () => pending.at(-1).resolve([
+      { id: 'r1', answer_id: 'a1', author_hash: 'x' }, { id: 'r2', answer_id: 'a2', author_hash: 'y' },
+    ]));
+    assert.equal(replies.fetchedFor, null);
+  });
+}
+
+for (const platform of ['ios', 'android']) {
+  test(platform + ' 답글 조회가 실패하면 직전 답글을 유지하고 조회 대상을 비운다', async t => {
+    const pending = [];
+    const { useAnswerReplies } = load('../../../apps/' + platform + '/src/hooks/useAnswerReplies.ts', {
+      '@ohaasa/shared/lib/contentFilter': { containsObjectionableContent: () => false },
+      '@ohaasa/shared/lib/moderation': { getHiddenReplyIds: async () => new Set() },
+      '@ohaasa/shared/lib/supabase': {
+        REPLY_FETCH_LIMIT: 1000,
+        fetchRepliesForAnswers: () => { const d = deferred(); pending.push(d); return d.promise; },
+        fetchMyReplyIds: async () => new Map([['a1', 'r1']]),
+        fetchMyLikedReplyIds: async () => new Set(),
+      },
+    });
+    let replies;
+    function Probe() { replies = useAnswerReplies(['a1'], 'device', 'aries', new Set()); return null; }
+    let root;
+    await React.act(async () => { root = renderer.create(React.createElement(Probe)); });
+    t.after(() => React.act(async () => root.unmount()));
+    await React.act(async () => pending.at(-1).resolve([{ id: 'r1', answer_id: 'a1', author_hash: 'h' }]));
+    assert.equal(replies.myReplyIdByAnswer.get('a1'), 'r1');
+
+    await React.act(async () => replies.refetch());
+    await React.act(async () => { pending.at(-1).promise.catch(() => {}); pending.at(-1).resolve(Promise.reject(new Error('offline'))); });
+    assert.equal(replies.loading, false);
+    assert.equal(replies.fetchedFor, null);
+    assert.equal(replies.myReplyIdByAnswer.get('a1'), 'r1');
+    assert.equal(replies.repliesByAnswer.get('a1').map(r => r.id).join(','), 'r1');
+  });
+}
+
+test('답글 초안 훅은 빈 작성자 해시를 무시하고, 비운 초안의 작성자 기록은 지운다', async t => {
+  const { useReplyDrafts } = load('hooks/useReplyDrafts.ts', { '../lib/questionAnswers': { canEditByCreatedAt: () => true } });
+  let d;
+  function Probe() { d = useReplyDrafts('2026-12-21'); return null; }
+  let root;
+  await React.act(async () => { root = renderer.create(React.createElement(Probe)); });
+  t.after(() => React.act(async () => root.unmount()));
+
+  await React.act(async () => d.setDraft('a1', '해시 없는 답변의 초안', ''));
+  await React.act(async () => d.clearByAuthor(''));
+  assert.equal(d.drafts.get('a1'), '해시 없는 답변의 초안');
+
+  // 작성자 h로 쓰다가 비운 뒤, 작성자 기록 없이 다시 쓴 초안은 h를 차단해도 남아야 한다.
+  await React.act(async () => d.setDraft('a2', '첫 초안', 'h'));
+  await React.act(async () => d.setDraft('a2', ''));
+  await React.act(async () => d.setDraft('a2', '다시 쓴 초안'));
+  await React.act(async () => d.clearByAuthor('h'));
+  assert.equal(d.drafts.get('a2'), '다시 쓴 초안');
+});
+
+test('답글 조회 함수는 실패를 빈 결과로 삼키지 않고 던진다', async () => {
+  const source = readFileSync(path.resolve(__dirname, '../../../../../packages/shared/src/lib/supabase.ts'), 'utf8');
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  // 어떤 쿼리 체인이든 마지막에 오류로 끝나는 가짜 클라이언트.
+  const failing = new Proxy({}, {
+    get: (_, key) => key === 'then'
+      ? resolve => resolve({ data: null, error: { message: 'offline' } })
+      : () => failing,
+  });
+  const exports = {};
+  vm.runInNewContext(outputText, {
+    exports,
+    process: { env: {} },
+    console: { warn() {}, log() {}, error() {} },
+    require: id => ({
+      '@supabase/supabase-js': { createClient: () => failing },
+      './storage': {},
+    })[id] ?? require(id),
+  });
+  await assert.rejects(exports.fetchRepliesForAnswers(['a1']));
+  await assert.rejects(exports.fetchMyReplyIds(['a1'], 'device'));
+});

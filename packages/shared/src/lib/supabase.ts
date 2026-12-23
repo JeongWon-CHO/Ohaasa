@@ -120,7 +120,7 @@ const PUBLIC_ANSWER_COLUMNS =
  * 그런데도 직접 거는 이유는 상한을 앱 쪽에 고정하기 위해서다 — 대시보드에서 Max Rows를 올리면
  * 이 쿼리는 소리 없이 그만큼 더 받아오게 되고, 아래 경고까지 함께 무력해진다.
  */
-const ANSWER_FETCH_LIMIT = 1000;
+export const ANSWER_FETCH_LIMIT = 1000;
 
 export async function fetchPublicAnswers(
   date: string,
@@ -333,7 +333,7 @@ const PUBLIC_REPLY_COLUMNS =
  * 피드가 무페이지네이션이라 가능한 설계다. 피드에 페이지네이션이 들어오면 답글도
  * 펼칠 때 지연 로딩으로 바꿔야 하고, 그때는 배지용 reply_count 컬럼이 다시 필요해진다.
  */
-const REPLY_FETCH_LIMIT = 1000;
+export const REPLY_FETCH_LIMIT = 1000;
 
 /**
  * 피드에 보이는 답변들의 답글을 한 번에 받는다.
@@ -355,9 +355,11 @@ export async function fetchRepliesForAnswers(
     .order("created_at", { ascending: true })
     .limit(REPLY_FETCH_LIMIT);
 
+  // 실패를 빈 배열로 삼키면 호출부가 "답글이 없다"로 받아들여, 지워지지 않은 내 답글의
+  // 수정 초안까지 정리해 버린다. 실패는 던져서 직전 결과를 유지하게 한다.
   if (error) {
     console.warn("[supabase] fetchRepliesForAnswers failed:", error.message);
-    return [];
+    throw error;
   }
 
   const rows = (data ?? []) as unknown as PublicReply[];
@@ -445,9 +447,10 @@ export async function fetchMyReplyIds(
     .eq("device_id", deviceId)
     .in("answer_id", answerIds);
 
+  // fetchRepliesForAnswers와 같은 이유로 실패를 던진다 — 빈 Map은 "내 답글이 지워졌다"로 읽힌다.
   if (error) {
     console.warn("[supabase] fetchMyReplyIds failed:", error.message);
-    return new Map();
+    throw error;
   }
 
   return new Map(

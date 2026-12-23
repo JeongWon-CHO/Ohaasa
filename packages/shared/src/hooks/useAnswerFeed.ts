@@ -10,6 +10,7 @@ import {
   type ReportReason,
 } from '../lib/moderation';
 import {
+  ANSWER_FETCH_LIMIT,
   fetchMyAnswerId,
   fetchMyLikedAnswerIds,
   fetchPublicAnswers,
@@ -24,8 +25,22 @@ export type AnswerFeedSort = 'latest' | 'likes';
 /** 상단 세그먼트 탭. 별자리 필터(filterSign)와는 독립적으로 관리된다. */
 export type AnswerFeedTab = 'all' | 'mine';
 
+/**
+ * 끝난 조회 한 번의 결과. 차단·신고 숨김 같은 로컬 필터를 거치기 전 서버 목록의 id다.
+ * 조회 중이거나 실패했으면 null이다. 어느 날짜·범위의 결과인지 함께 들고 있어서,
+ * 범위를 바꾸는 사이 한 번 남는 직전 결과도 그 범위 기준으로는 정확하다.
+ */
+export type AnswerFeedSnapshot = {
+  date: string;
+  scope: AnswerFeedScope;
+  ids: ReadonlySet<string>;
+  /** 상한에 걸려 잘렸으면 false — 목록에 없다고 서버에 없다고 볼 수 없다. */
+  complete: boolean;
+};
+
 type UseAnswerFeedResult = {
   answers: PublicAnswer[];
+  snapshot: AnswerFeedSnapshot | null;
   likedIds: Set<string>;
   myAnswerId: string | null;
   toggleLike: (answerId: string) => void;
@@ -63,6 +78,7 @@ export function useAnswerFeed(
   const [reloadTick, setReloadTick] = useState(0);
   const [blockedAuthors, setBlockedAuthors] = useState<Set<string>>(new Set());
   const [hiddenIds, setHiddenIds] = useState<Set<string>>(new Set());
+  const [snapshot, setSnapshot] = useState<AnswerFeedSnapshot | null>(null);
 
   const refetch = useCallback(() => setReloadTick((n) => n + 1), []);
 
@@ -81,6 +97,7 @@ export function useAnswerFeed(
 
   useEffect(() => {
     setMyAnswerId(null);
+    setSnapshot(null);
     setError(false);
     setLikesStatus('loading');
     setAnswers([]);
@@ -102,6 +119,12 @@ export function useAnswerFeed(
         if (cancelled) return;
         setAnswers(list);
         setMyAnswerId(myId);
+        setSnapshot({
+          date,
+          scope,
+          ids: new Set(list.map(a => a.id)),
+          complete: list.length < ANSWER_FETCH_LIMIT,
+        });
 
         setLoading(false);
         try {
@@ -218,6 +241,7 @@ export function useAnswerFeed(
 
   return {
     answers: visibleAnswers,
+    snapshot,
     likedIds,
     myAnswerId,
     toggleLike,
