@@ -331,6 +331,9 @@ export function DailyQuestionView({
 
   // 저장 요청 중인 답변. 저장이 끝나기 전에 내 답글 id가 먼저 들어와도 아래 effect가 초안을 건드리지 않게 한다.
   const savingReplyRef = useRef(new Set<string>());
+  // 저장 중에는 아래 정리 effect가 그 답변을 건너뛰므로, 저장이 끝나면 한 번 더 돌게 한다.
+  // 그사이 조회가 끝나 내 답글이 확인됐는데 저장이 실패하면, 그대로는 숨은 초안이 남는다.
+  const [replySaveSettled, setReplySaveSettled] = useState(0);
 
   /**
    * 내 답글이 이미 있는 답변에 남은 새 답글 초안을 정리한다. 새 답글은 답변당 하나라 그대로는 저장할 수 없고,
@@ -384,6 +387,7 @@ export function DailyQuestionView({
       settleDraftOnMyReply(answerId, body, existing);
     }
   }, [
+    replySaveSettled,
     repliesFetchedFor,
     replyDrafts,
     replyEdits,
@@ -537,6 +541,7 @@ export function DailyQuestionView({
       result = await saveReply(answerId, body, replyId);
     } finally {
       savingReplyRef.current.delete(answerId);
+      setReplySaveSettled((n) => n + 1);
     }
     switch (result.status) {
       case 'saved':

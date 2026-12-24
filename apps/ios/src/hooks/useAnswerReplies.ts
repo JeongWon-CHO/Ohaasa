@@ -98,6 +98,11 @@ export function useAnswerReplies(
 
   const refetch = useCallback(() => setReloadTick((n) => n + 1), []);
 
+  // 저장·삭제로 서버의 답글이 바뀔 때마다 올린다. 조회하는 동안 이 값이 바뀌었으면 그 결과는
+  // 바뀌기 전 상태일 수 있다(지운 내 답글이 남아 있거나 방금 쓴 답글이 빠져 있다). 그대로 반영하면
+  // 화면이 지운 답글을 "이미 남긴 답글"로 보고 새로 쓰던 초안을 정리하므로, 버리고 다시 조회한다.
+  const writeGenRef = useRef(0);
+
   // answerIds는 매 렌더 새 배열이고, 원본인 useAnswerFeed.answers도 필터 결과 useMemo라
   // 차단/숨김이 바뀔 때마다 참조가 달라진다. 그대로 deps에 넣으면 무한 refetch가 된다.
   const idsKey = answerIds.join(',');
@@ -131,6 +136,7 @@ export function useAnswerReplies(
     }
 
     let cancelled = false;
+    const gen = writeGenRef.current;
     setLoading(true);
     setFetchedFor(null);
 
@@ -149,6 +155,10 @@ export function useAnswerReplies(
         return;
       }
       if (cancelled) return;
+      if (writeGenRef.current !== gen) {
+        setReloadTick((n) => n + 1);
+        return;
+      }
       setReplies(list);
       setMyReplyIdByAnswer(mine);
       setFetchedFor(list.length < REPLY_FETCH_LIMIT ? new Set(ids) : null);
@@ -191,6 +201,7 @@ export function useAnswerReplies(
         replyId === null
           ? await insertPublicReply(answerId, deviceId, zodiacSign, trimmed)
           : await updatePublicReply(replyId, deviceId, zodiacSign, trimmed);
+      if (result.status !== 'failed') writeGenRef.current += 1;
 
       if (result.status === 'saved') {
         const saved = result.reply;
@@ -260,7 +271,10 @@ export function useAnswerReplies(
         return next;
       });
 
+      // 요청 전후로 올린다 — 요청 중에 시작한 조회도 삭제 전 상태를 읽었을 수 있다.
+      writeGenRef.current += 1;
       const ok = await deletePublicReply(replyId, deviceId);
+      writeGenRef.current += 1;
       if (ok) return true;
 
       setReplies((prev) =>
