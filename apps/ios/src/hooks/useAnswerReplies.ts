@@ -77,6 +77,9 @@ type UseAnswerRepliesResult = {
  *
  * blockedAuthors는 useAnswerFeed에서 받아온다 — 여기서 따로 읽으면 두 목록이 서로 다른 Set을 보게 된다.
  */
+/** 새 답글 저장이 같은 답변의 삭제 응답을 기다리는 최대 시간 */
+const DELETE_WAIT_MS = 10_000;
+
 export function useAnswerReplies(
   answerIds: string[],
   deviceId: string | null,
@@ -102,9 +105,11 @@ export function useAnswerReplies(
   // 바뀌기 전 상태일 수 있다(지운 내 답글이 남아 있거나 방금 쓴 답글이 빠져 있다). 그대로 반영하면
   // 화면이 지운 답글을 "이미 남긴 답글"로 보고 새로 쓰던 초안을 정리하므로, 버리고 다시 조회한다.
   const writeGenRef = useRef(0);
-  // 진행 중인 삭제 요청. 삭제 요청 중에 시작해서 끝난 조회는 번호가 같아도 삭제 전 상태일 수 있으므로,
-  // 조회 결과를 반영하기 전에 삭제가 끝나기를 기다린다 — 끝나면 번호가 올라가 있어 위 비교가 결과를 버린다.
-  const pendingDeletesRef = useRef(new Set<Promise<void>>());
+  // 진행 중인 삭제 요청(답글 id → 답변 id · 끝남). 삭제 요청 중에 끝난 조회는 번호가 같아도 지우는 중인
+  // 답글을 들고 있을 수 있으므로 그 답글을 빼고 반영한다. 새 답글 저장은 같은 답변의 삭제가 끝나기를 기다린다.
+  const pendingDeletesRef = useRef(
+    new Map<string, { answerId: string; settled: Promise<void> }>(),
+  );
 
   // answerIds는 매 렌더 새 배열이고, 원본인 useAnswerFeed.answers도 필터 결과 useMemo라
   // 차단/숨김이 바뀔 때마다 참조가 달라진다. 그대로 deps에 넣으면 무한 refetch가 된다.
@@ -157,17 +162,22 @@ export function useAnswerReplies(
         if (!cancelled) setLoading(false);
         return;
       }
-      while (!cancelled && pendingDeletesRef.current.size > 0) {
-        await Promise.all(pendingDeletesRef.current);
-      }
       if (cancelled) return;
       if (writeGenRef.current !== gen) {
         setReloadTick((n) => n + 1);
         return;
       }
+      const complete = list.length < REPLY_FETCH_LIMIT;
+      // 삭제 응답을 기다리지 않는다 — 응답이 끊기면 새로고침이 끝나지 않는다. 삭제가 실패하면
+      // deleteReply가 되돌리고 다시 조회하므로, 지우는 중인 답글은 지워진 것으로 보고 빼 둔다.
+      const deleting = pendingDeletesRef.current;
+      if (deleting.size > 0) {
+        list = list.filter((r) => !deleting.has(r.id));
+        mine = new Map([...mine].filter(([, id]) => !deleting.has(id)));
+      }
       setReplies(list);
       setMyReplyIdByAnswer(mine);
-      setFetchedFor(list.length < REPLY_FETCH_LIMIT ? new Set(ids) : null);
+      setFetchedFor(complete ? new Set(ids) : null);
 
       const liked = await fetchMyLikedReplyIds(
         list.map((r) => r.id),
@@ -202,6 +212,20 @@ export function useAnswerReplies(
       // DB와 공용 타입의 zodiac_sign null 허용은 iOS 심사 대응 요구사항이므로 유지해야 한다.
       // UI가 우회되더라도 null 공개 행이 생기지 않게 저장 경계에서도 한 번 더 차단한다.
       if (!deviceId || !zodiacSign || trimmed.length === 0 || containsObjectionableContent(trimmed)) return { status: 'failed' };
+
+      // 같은 답변의 내 답글을 지우는 중이면 끝나기를 기다린다. 삭제보다 먼저 서버에 닿으면 옛 답글에 막혀
+      // "이미 있음"이 되고, 곧 지워질 답글이 되살아나 쓰던 본문이 그 답글로 정리된다. 응답이 끊길 수 있어 상한을 둔다.
+      if (replyId === null) {
+        const deleting = [...pendingDeletesRef.current.values()]
+          .filter((d) => d.answerId === answerId)
+          .map((d) => d.settled);
+        if (deleting.length > 0) {
+          await Promise.race([
+            Promise.all(deleting),
+            new Promise((resolve) => setTimeout(resolve, DELETE_WAIT_MS)),
+          ]);
+        }
+      }
 
       const result =
         replyId === null
@@ -277,19 +301,19 @@ export function useAnswerReplies(
         return next;
       });
 
-      // 요청이 끝나면 번호를 올린다. 요청과 겹친 조회는 이 요청을 기다리므로(위 조회 effect) 모두 걸러진다.
-      // 기다리던 조회가 깨어나기 전에 올라가 있어야 하므로 목록에서 빼는 콜백 안에서 올린다.
+      // 요청이 끝나면 번호를 올린다 — 요청 중에 시작해 끝난 뒤 도착한 조회는 삭제 전 상태일 수 있다.
+      // 요청 중에 도착한 조회는 위 조회 effect가 이 답글을 빼고 반영한다.
       const request = deletePublicReply(replyId, deviceId).catch(() => false);
-      const settled: Promise<void> = request.then(() => {
-        pendingDeletesRef.current.delete(settled);
+      const settled = request.then(() => {
+        pendingDeletesRef.current.delete(replyId);
         writeGenRef.current += 1;
       });
-      pendingDeletesRef.current.add(settled);
+      pendingDeletesRef.current.set(replyId, { answerId: removed.answer_id, settled });
       const ok = await request;
       if (ok) return true;
 
       setReplies((prev) =>
-        [...prev, removed].sort((a, b) =>
+        [...prev.filter((r) => r.id !== removed.id), removed].sort((a, b) =>
           a.created_at.localeCompare(b.created_at),
         ),
       );

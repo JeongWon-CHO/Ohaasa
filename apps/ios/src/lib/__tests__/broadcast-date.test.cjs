@@ -524,7 +524,7 @@ for (const platform of ['ios', 'android']) {
 
   // world: 피드·답글 조회 결과. 바꾼 뒤 rerender()하면 훅이 새 결과를 돌려준 것처럼 다시 그린다.
   // snapshot을 지정하지 않으면 지금 목록 그대로 끝난 전체 조회로 본다.
-  async function mountQuestionView(t, { typeOnMine = true, world: init = {}, realThread = false } = {}) {
+  async function mountQuestionView(t, { typeOnMine = true, world: init = {}, realThread = false, repliesHook = null } = {}) {
     const date = '2026-12-21';
     const mine = { existing: { body: '내 답변', visibility: 'public', createdAt: date + 'T00:00:00Z' }, answerId: 'a-mine' };
     const world = {
@@ -590,6 +590,7 @@ for (const platform of ['ios', 'android']) {
       '@ohaasa/shared/lib/storage': { getOrCreateDeviceId: async () => 'device' },
       setTimeout,
     };
+    if (repliesHook) explicit['@/src/hooks/useAnswerReplies'] = repliesHook;
     if (realThread) {
       const rn = { Platform: {}, Pressable: 'Pressable', Text: 'Text', TextInput: 'TextInput', View: 'View', StyleSheet: { create: s => s } };
       const design = { '@/src/constants/design': { colors: {}, radius: {}, spacing: {} } };
@@ -711,6 +712,58 @@ for (const platform of ['ios', 'android']) {
     await v.rerender();
     assert.equal(v.thread('a-other').props.draft, '새로 쓴 답글');
     assert.equal(v.draftDates.at(-1), v.date);
+  });
+
+  test(platform + ' 내 답글 삭제가 끝나기 전에 새 답글을 저장해도 옛 답글에 막히지 않고 저장된다 (실제 답글 훅)', async t => {
+    const old = { id: 'r-old', answer_id: 'a-other', body: '예전 답글', created_at: 'expired', author_hash: 'me', like_count: 0 };
+    let server = [old];
+    const pending = [];
+    const deleteGate = deferred();
+    const real = load(src + 'hooks/useAnswerReplies.ts', {
+      '@ohaasa/shared/lib/contentFilter': { containsObjectionableContent: () => false },
+      '@ohaasa/shared/lib/moderation': { getHiddenReplyIds: async () => new Set() },
+      '@ohaasa/shared/lib/supabase': {
+        REPLY_FETCH_LIMIT: 1000,
+        fetchRepliesForAnswers: ids => { const snap = server.filter(r => ids.includes(r.answer_id)); const d = deferred(); pending.push(() => d.resolve(snap)); return d.promise; },
+        fetchMyReplyIds: async () => new Map(server.map(r => [r.answer_id, r.id])),
+        fetchMyLikedReplyIds: async () => new Set(),
+        deletePublicReply: async id => { await deleteGate.promise; server = server.filter(r => r.id !== id); return true; },
+        insertPublicReply: async (answerId, deviceId, sign, body) => {
+          if (server.some(r => r.answer_id === answerId)) return { status: 'exists' };
+          const reply = { id: 'r-new', answer_id: answerId, body, created_at: '2026-12-21T02:00:00Z', author_hash: 'me', like_count: 0 };
+          server = [...server, reply];
+          return { status: 'saved', reply };
+        },
+        fetchMyReply: async answerId => {
+          const reply = server.find(r => r.answer_id === answerId);
+          return reply ? { reply, hidden: false } : null;
+        },
+      },
+      setTimeout,
+    });
+    let hook;
+    const repliesHook = { useAnswerReplies: (...args) => (hook = real.useAnswerReplies(...args)) };
+    const v = await mountQuestionView(t, { typeOnMine: false, repliesHook, world: { others: [other] } });
+    while (hook.fetchedFor === null) await React.act(async () => pending.at(-1)());
+    assert.equal(v.thread('a-other').props.myReplyId, 'r-old');
+
+    // 지우기를 눌렀다. 화면에서는 바로 사라지고 새 작성창이 열리지만 서버 응답은 늦다.
+    let deleting;
+    await React.act(async () => { deleting = hook.deleteReply('r-old'); });
+    assert.equal(v.thread('a-other').props.myReplyId, null);
+    await React.act(async () => v.thread('a-other').props.onChangeDraft('새로 쓴 답글'));
+    let saving;
+    await React.act(async () => { saving = v.thread('a-other').props.onSave('새로 쓴 답글', null); });
+    await React.act(async () => { deleteGate.resolve(); await deleting; });
+    let ok;
+    await React.act(async () => { ok = await saving; });
+
+    assert.equal(ok, true);
+    assert.equal(server.map(r => r.body).join(','), '새로 쓴 답글');
+    assert.equal(v.thread('a-other').props.draft, '');
+    assert.equal(v.thread('a-other').props.myReplyId, 'r-new');
+    assert.equal(v.thread('a-other').props.replies.map(r => r.id).join(','), 'r-new');
+    assert.equal(v.world.toasts.length, 0);
   });
 
   test(platform + ' 저장하는 동안 조회가 끝나 내 답글이 확인되고 저장이 실패하면, 저장이 끝난 뒤 초안을 정리한다', async t => {
@@ -1307,8 +1360,11 @@ for (const platform of ['ios', 'android']) {
     await React.act(async () => { deleting = replies.deleteReply('r1'); });
     await React.act(async () => replies.refetch());
     await React.act(async () => pending.at(-1)());
+    // 지우는 중인 답글은 빼고 반영한다. 삭제 응답을 기다리지 않으므로 새로고침도 끝난다.
     assert.equal(mine(), null);
-    assert.equal(replies.fetchedFor, null);
+    assert.equal(replies.repliesByAnswer.get('a1'), undefined);
+    assert.equal([...replies.fetchedFor].join(','), 'a1');
+    assert.equal(replies.loading, false);
     await React.act(async () => { deleteGate.resolve(); assert.equal(await deleting, true); });
     assert.equal(mine(), null);
     await settle();
@@ -1352,6 +1408,48 @@ for (const platform of ['ios', 'android']) {
     assert.equal(mine(), null);
     await settle();
     assert.equal(mine(), null);
+  });
+}
+
+for (const platform of ['ios', 'android']) {
+  test(platform + ' 새 답글 저장은 같은 답변의 삭제 응답을 끝없이 기다리지 않는다', async t => {
+    const timers = [];
+    const calls = [];
+    const { useAnswerReplies } = load('../../../apps/' + platform + '/src/hooks/useAnswerReplies.ts', {
+      '@ohaasa/shared/lib/contentFilter': { containsObjectionableContent: () => false },
+      '@ohaasa/shared/lib/moderation': { getHiddenReplyIds: async () => new Set() },
+      '@ohaasa/shared/lib/supabase': {
+        REPLY_FETCH_LIMIT: 1000,
+        fetchRepliesForAnswers: async () => [
+          { id: 'r1', answer_id: 'a1', body: '지울 답글', author_hash: 'me', created_at: '2026-12-21T00:00:00Z', like_count: 0 },
+          { id: 'r2', answer_id: 'a2', body: '다른 답변의 답글', author_hash: 'me', created_at: '2026-12-21T00:00:00Z', like_count: 0 },
+        ],
+        fetchMyReplyIds: async () => new Map([['a1', 'r1'], ['a2', 'r2']]),
+        fetchMyLikedReplyIds: async () => new Set(),
+        deletePublicReply: () => new Promise(() => {}),
+        insertPublicReply: async (...args) => { calls.push(args[0]); return { status: 'failed' }; },
+      },
+      setTimeout: fn => { timers.push(fn); },
+    });
+    let replies;
+    function Probe() { replies = useAnswerReplies(['a1', 'a2', 'a3'], 'device', 'aries', new Set()); return null; }
+    let root;
+    await React.act(async () => { root = renderer.create(React.createElement(Probe)); });
+    t.after(() => React.act(async () => root.unmount()));
+    await React.act(async () => { replies.deleteReply('r1'); });
+
+    // 다른 답변의 저장은 기다리지 않는다.
+    await React.act(async () => { await replies.saveReply('a3', '새 답글', null); });
+    assert.equal(calls.join(','), 'a3');
+    assert.equal(timers.length, 0);
+
+    // 같은 답변은 기다리되, 응답이 오지 않으면 상한이 지난 뒤 보낸다.
+    let saving;
+    await React.act(async () => { saving = replies.saveReply('a1', '새 답글', null); });
+    assert.equal(calls.join(','), 'a3');
+    assert.equal(timers.length, 1);
+    await React.act(async () => { timers[0](); await saving; });
+    assert.equal(calls.join(','), 'a3,a1');
   });
 }
 
