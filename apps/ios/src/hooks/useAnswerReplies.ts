@@ -102,6 +102,9 @@ export function useAnswerReplies(
   // 바뀌기 전 상태일 수 있다(지운 내 답글이 남아 있거나 방금 쓴 답글이 빠져 있다). 그대로 반영하면
   // 화면이 지운 답글을 "이미 남긴 답글"로 보고 새로 쓰던 초안을 정리하므로, 버리고 다시 조회한다.
   const writeGenRef = useRef(0);
+  // 진행 중인 삭제 요청. 삭제 요청 중에 시작해서 끝난 조회는 번호가 같아도 삭제 전 상태일 수 있으므로,
+  // 조회 결과를 반영하기 전에 삭제가 끝나기를 기다린다 — 끝나면 번호가 올라가 있어 위 비교가 결과를 버린다.
+  const pendingDeletesRef = useRef(new Set<Promise<void>>());
 
   // answerIds는 매 렌더 새 배열이고, 원본인 useAnswerFeed.answers도 필터 결과 useMemo라
   // 차단/숨김이 바뀔 때마다 참조가 달라진다. 그대로 deps에 넣으면 무한 refetch가 된다.
@@ -153,6 +156,9 @@ export function useAnswerReplies(
         // 배지가 0이 되고, 화면은 내 답글이 지워진 것으로 보고 수정 초안을 정리한다.
         if (!cancelled) setLoading(false);
         return;
+      }
+      while (!cancelled && pendingDeletesRef.current.size > 0) {
+        await Promise.all(pendingDeletesRef.current);
       }
       if (cancelled) return;
       if (writeGenRef.current !== gen) {
@@ -271,10 +277,15 @@ export function useAnswerReplies(
         return next;
       });
 
-      // 요청 전후로 올린다 — 요청 중에 시작한 조회도 삭제 전 상태를 읽었을 수 있다.
-      writeGenRef.current += 1;
-      const ok = await deletePublicReply(replyId, deviceId);
-      writeGenRef.current += 1;
+      // 요청이 끝나면 번호를 올린다. 요청과 겹친 조회는 이 요청을 기다리므로(위 조회 effect) 모두 걸러진다.
+      // 기다리던 조회가 깨어나기 전에 올라가 있어야 하므로 목록에서 빼는 콜백 안에서 올린다.
+      const request = deletePublicReply(replyId, deviceId).catch(() => false);
+      const settled: Promise<void> = request.then(() => {
+        pendingDeletesRef.current.delete(settled);
+        writeGenRef.current += 1;
+      });
+      pendingDeletesRef.current.add(settled);
+      const ok = await request;
       if (ok) return true;
 
       setReplies((prev) =>
@@ -285,9 +296,13 @@ export function useAnswerReplies(
       setMyReplyIdByAnswer((prev) =>
         new Map(prev).set(removed.answer_id, removed.id),
       );
+      // 응답만 끊기고 서버에서는 지워졌을 수 있다. 되돌린 내 답글을 확인된 것으로 두면 화면이
+      // 그사이 쓴 새 답글 초안을 "이미 답글이 있다"고 보고 정리하므로, 다시 조회해 확인한다.
+      setFetchedFor(null);
+      refetch();
       return false;
     },
-    [deviceId, replies],
+    [deviceId, replies, refetch],
   );
 
   const toggleReplyLike = useCallback(

@@ -1256,6 +1256,105 @@ for (const platform of ['ios', 'android']) {
   });
 }
 
+for (const platform of ['ios', 'android']) {
+  test(platform + ' 삭제 요청 중에 끝난 조회, 실패한 삭제, 삭제됨 처리 뒤 늦게 온 조회는 삭제 전 상태를 믿지 않는다', async t => {
+    const pending = [];
+    let server = [];
+    let deleteGate = null;
+    let deleteApplies = true;
+    let deleteOk = true;
+    const reply = id => ({ id, answer_id: 'a1', body: id, author_hash: 'me', created_at: '2026-12-21T00:00:00Z', like_count: 0 });
+    const { useAnswerReplies } = load('../../../apps/' + platform + '/src/hooks/useAnswerReplies.ts', {
+      '@ohaasa/shared/lib/contentFilter': { containsObjectionableContent: () => false },
+      '@ohaasa/shared/lib/moderation': { getHiddenReplyIds: async () => new Set() },
+      '@ohaasa/shared/lib/supabase': {
+        REPLY_FETCH_LIMIT: 1000,
+        fetchRepliesForAnswers: () => { const snap = [...server]; const d = deferred(); pending.push(() => d.resolve(snap)); return d.promise; },
+        fetchMyReplyIds: async () => new Map(server.map(r => [r.answer_id, r.id])),
+        fetchMyLikedReplyIds: async () => new Set(),
+        deletePublicReply: async id => {
+          await deleteGate.promise;
+          if (deleteApplies) server = server.filter(r => r.id !== id);
+          return deleteOk;
+        },
+        updatePublicReply: async () => ({ status: 'missing' }),
+      },
+    });
+    let replies;
+    // 화면의 초안 정리는 렌더마다 돈다. 최종 상태뿐 아니라 중간 렌더도 기록한다.
+    let renders = [];
+    function Probe() {
+      replies = useAnswerReplies(['a1'], 'device', 'aries', new Set());
+      renders.push({ fetched: replies.fetchedFor !== null, mine: replies.myReplyIdByAnswer.get('a1') ?? null });
+      return null;
+    }
+    let root;
+    server = [reply('r1')];
+    await React.act(async () => { root = renderer.create(React.createElement(Probe)); });
+    t.after(() => React.act(async () => root.unmount()));
+    await React.act(async () => pending.at(-1)());
+    const mine = () => replies.myReplyIdByAnswer.get('a1') ?? null;
+    const settle = async () => {
+      for (let i = 0; replies.fetchedFor === null; i++) {
+        assert.ok(i < 5, '조회가 끝나지 않는다');
+        await React.act(async () => pending.at(-1)());
+      }
+    };
+
+    // S-1: 삭제 요청 중에 시작해서, 삭제 응답 전에 끝난 조회.
+    deleteGate = deferred();
+    let deleting;
+    await React.act(async () => { deleting = replies.deleteReply('r1'); });
+    await React.act(async () => replies.refetch());
+    await React.act(async () => pending.at(-1)());
+    assert.equal(mine(), null);
+    assert.equal(replies.fetchedFor, null);
+    await React.act(async () => { deleteGate.resolve(); assert.equal(await deleting, true); });
+    assert.equal(mine(), null);
+    await settle();
+    assert.equal(mine(), null);
+
+    // S-2: 서버에서는 지워졌는데 응답이 끊겨 실패로 돌아왔다. 되돌린 답글을 확인된 것으로 두지 않는다.
+    server = [reply('r2')];
+    await React.act(async () => replies.refetch());
+    await settle();
+    assert.equal(mine(), 'r2');
+    deleteGate = deferred();
+    deleteOk = false;
+    await React.act(async () => { deleting = replies.deleteReply('r2'); });
+    renders = [];
+    await React.act(async () => { deleteGate.resolve(); assert.equal(await deleting, false); });
+    assert.equal(mine(), 'r2');
+    // 되돌린 답글이 "확인된 조회 결과"로 보이는 렌더가 한 번도 없어야 한다.
+    assert.equal(renders.some(r => r.fetched && r.mine === 'r2'), false);
+    assert.equal(replies.fetchedFor, null);
+    await settle();
+    assert.equal(mine(), null);
+
+    // 실제로 실패했으면 다시 조회해 내 답글이 있다고 확인한다.
+    server = [reply('r3')];
+    deleteApplies = false;
+    await React.act(async () => replies.refetch());
+    await settle();
+    deleteGate = deferred();
+    await React.act(async () => { deleting = replies.deleteReply('r3'); });
+    await React.act(async () => { deleteGate.resolve(); await deleting; });
+    assert.equal(replies.fetchedFor, null);
+    await settle();
+    assert.equal(mine(), 'r3');
+
+    // 고치려던 답글이 "삭제됨"으로 돌아온 뒤, 그 전에 시작한 조회가 지운 답글을 들고 늦게 왔다.
+    await React.act(async () => replies.refetch());
+    const stale = pending.length - 1;
+    server = [];
+    await React.act(async () => { assert.equal((await replies.saveReply('a1', '고친 답글', 'r3')).status, 'missing'); });
+    await React.act(async () => pending[stale]());
+    assert.equal(mine(), null);
+    await settle();
+    assert.equal(mine(), null);
+  });
+}
+
 test('답글 저장 함수는 덮어쓰지 않는 insert와 내 답글만 고치는 update를 쓴다', async () => {
   const source = readFileSync(path.resolve(__dirname, '../../../../../packages/shared/src/lib/supabase.ts'), 'utf8');
   const { outputText } = ts.transpileModule(source, {
