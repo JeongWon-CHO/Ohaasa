@@ -18,6 +18,7 @@
 - `question_answers`: `unique(question_date, device_id)` — 기기당 하루 1개. 작성·수정은 `upsert(onConflict: 'question_date,device_id')`.
   - **`ON CONFLICT DO UPDATE`여야 답글이 산다.** delete + insert로 바꾸면 수정할 때마다 답글이 cascade로 날아간다.
 - `question_answer_replies`: `unique(answer_id, device_id)` — 원글 하나에 기기당 답글 1개. 1단계만(답글의 답글 없음). 부모 삭제 시 cascade.
+  - **답글은 upsert하지 않는다.** 새 답글은 `insertPublicReply`(이미 있으면 23505 → `exists`), 수정은 `updatePublicReply`(답글 id + `device_id` 일치 행만, 없으면 `missing`). 하나의 upsert로 묶으면 답글 조회 실패로 내 답글을 모르는 채 띄운 새 작성창이 기존 답글을 덮어쓴다(#121). `id`를 유지하는 UPDATE라 공감은 수정해도 남는다.
 - `like_count` · `report_count`는 트리거(`sync_*`)가 동기화한다. 클라이언트가 증감하지 않는다.
 - 신고 테이블은 anon에게 **INSERT만**. 기기당 1건(PK `(answer_id, device_id)`), 중복은 23505 → 앱은 성공으로 처리. "내가 신고한 글"은 `moderation.ts`가 로컬에 기억한다.
 - **자동 숨김**: `report_count`가 임계값에 닿으면 `hidden_at`이 세팅된다(답변 4 · 답글 3). 답글이 낮은 이유는 접힌 영역이라 노출이 적어서다.
@@ -68,7 +69,12 @@
 - **`reply_count` 비정규화 컬럼을 두지 않는다.** 배지는 "이 기기에 보이는 답글 수"여야 하는데 차단·로컬 숨김은 서버가 모른다. 하루치를 `fetchRepliesForAnswers(answerIds)` 한 번으로 받아 배지와 목록을 같은 배열에서 뽑는다.
 - **이 설계는 피드 무페이지네이션 전제다.** `ANSWER_FETCH_LIMIT` · `REPLY_FETCH_LIMIT = 1000`이 한계선(도달 시 `console.warn`). 하루 답변이 ~400개를 넘으면 그 전에 `.in()`의 UUID 배열이 URL 길이 한계에 걸린다. 페이지네이션을 하면 답글은 지연 로딩, 배지용 `reply_count`가 다시 필요해진다.
 - `fetchMyReplyIds`는 `hidden_at`을 **필터하지 않는다** — 숨겨진 내 답글이 있는데 작성창을 다시 열어주면 숨김을 우회한다. "숨겨졌어요 + 삭제" 안내만 남긴다.
-- **저장은 낙관적이지 않다**(`saveReply`) — `id` · `created_at` · `author_hash`가 서버 생성이라 `.select().single()`로 받아 끼운다. 삭제·공감·신고는 낙관적 + 롤백.
+- **저장은 낙관적이지 않다**(`saveReply(answerId, body, replyId)`) — `id` · `created_at` · `author_hash`가 서버 생성이라 `.select()`로 받아 끼운다. 삭제·공감·신고는 낙관적 + 롤백. 작성창은 새 답글이면 `replyId` 없이, 수정이면 고치던 답글 id로 저장한다.
+  - `exists`: `fetchMyReply`로 기존 내 답글을 받아 목록·내 답글 id에 반영한다(숨겨진 답글은 목록에 넣지 않는다). 받아 오지 못하면 `refetch`하고, 화면은 고칠 수 있는지 모르므로 초안을 남긴 채 저장 실패로 안내한다. 받아 왔으면 `settleDraftOnMyReply` 규칙을 따른다.
+  - `settleDraftOnMyReply`(화면): 내 답글이 이미 있는 답변의 새 답글 초안 정리 규칙. 본문이 같으면 이미 저장된 것으로 보고 비운다. 그 답글을 아직 고칠 수 있으면 본문을 수정으로 옮겨 사용자가 직접 저장하게 한다(수정을 먼저 만들고 초안을 비워야 작성자 기록이 남는다). 기한이 지났거나 숨겨졌으면 비우고 안내한다 — 새 답글은 답변당 하나라 더 쓸 수 없고, 작성창도 닫혀 남기면 보이지 않는 초안이 방송일을 붙잡는다.
+  - 같은 규칙을 답글 조회가 끝났을 때도 적용한다: 조회 실패 중 새 작성창에 쓴 초안이 있는데 다시 조회해 보니 `fetchedFor`에 포함된 답변에 내 답글이 있으면 정리한다. 저장 요청 중인 답변은 건너뛰고, 저장이 끝나면 정리를 한 번 더 돌린다(그사이 조회가 끝나고 저장이 실패한 경우).
+  - 조회 중에 저장·삭제가 있었으면 그 조회 결과는 버리고 다시 조회한다(훅의 쓰기 세대 번호 `writeGenRef`). 쓰기 전 상태를 읽은 결과를 반영하면 지운 내 답글이 되살아나 위 정리가 새로 쓰던 초안을 지운다. 삭제는 요청이 끝날 때 번호를 올린다. 삭제 요청 중에 도착한 조회 결과에서는 지우는 중인 답글을 빼고 반영한다 — 삭제 응답을 기다리면 응답이 끊겼을 때 새로고침이 끝나지 않는다. 새 답글 저장은 같은 답변의 삭제가 끝나기를 최대 10초 기다린다 — 삭제보다 먼저 서버에 닿으면 옛 답글에 막혀 `exists`가 되고 곧 지워질 답글이 되살아난다. 삭제가 실패하면 되돌린 내 답글을 확인된 것으로 두지 않도록 `fetchedFor`를 비우고 다시 조회한다 — 응답만 끊기고 서버에서는 지워졌을 수 있다.
+  - `missing`: 다른 기기에서 지운 답글이다. 다시 만들지 않고 목록에서 빼며, 화면은 고치던 본문을 새 답글 초안으로 옮긴다.
 - **본문 100자가 두 곳에** — SQL `check`와 `ReplyComposer.MAX_LENGTH`. 어긋나면 서버 거절이 `console.warn`으로만 남는다.
 - **당겨서 새로고침**은 커뮤니티 단계에만. `refreshing`을 내릴 때 `sawBusyRef`를 거치는 이유: `refetch`는 tick만 올리는 동기 함수라 그 렌더의 `feedLoading`이 아직 `false`다.
 - **키보드**: `TouchableWithoutFeedback onPress={Keyboard.dismiss}`는 `step === "answer"` 분기만 감싼다. iOS는 `behavior="padding"`이 포커스된 입력창을 스크롤해주지 않아 `measureInWindow` + `scrollTo`로 올린다. `androidKeyboardHeight`(Android 전용 패딩)와 `keyboardHeightRef`를 섞으면 iOS에서 이중 패딩.

@@ -376,38 +376,107 @@ export async function fetchRepliesForAnswers(
   return rows;
 }
 
+/** 새 답글 저장 결과. `exists`는 이 답변에 내 답글이 이미 있어 서버가 거절한 경우다. */
+export type InsertReplyResult =
+  | { status: "saved"; reply: PublicReply }
+  | { status: "exists" }
+  | { status: "failed" };
+
+/** 답글 수정 결과. `missing`은 고치려던 내 답글이 서버에 없는 경우다(다른 기기에서 삭제 등). */
+export type UpdateReplyResult =
+  | { status: "saved"; reply: PublicReply }
+  | { status: "missing" }
+  | { status: "failed" };
+
 /**
- * 작성·수정 공용. 저장된 행을 그대로 돌려주므로 호출부는 refetch 없이 목록에 끼워 넣을 수 있다
- * (id · created_at · author_hash가 서버 생성이라 낙관적 삽입이 불가능하다).
+ * 새 답글. upsert를 쓰지 않는다 — 답글 조회가 실패해 화면이 내 답글을 모르는 채로 작성창을 띄우면,
+ * upsert는 이미 있는 내 답글 본문을 조용히 덮어쓴다(#121). insert는 unique(answer_id, device_id)에
+ * 걸려 거절되므로 기존 답글이 남는다.
  *
- * payload에 created_at이 없어 수정해도 보존된다 → "올린 날에만 수정" 규칙이 유지된다.
+ * 저장된 행을 그대로 돌려주므로 호출부는 refetch 없이 목록에 끼워 넣을 수 있다
+ * (id · created_at · author_hash가 서버 생성이라 낙관적 삽입이 불가능하다).
  */
-export async function upsertPublicReply(
+export async function insertPublicReply(
   answerId: string,
   deviceId: string,
   zodiacSign: ZodiacSign | null,
   body: string,
-): Promise<PublicReply | null> {
+): Promise<InsertReplyResult> {
   const { data, error } = await supabase
     .from("question_answer_replies")
-    .upsert(
-      {
-        answer_id: answerId,
-        device_id: deviceId,
-        zodiac_sign: zodiacSign,
-        body,
-      },
-      { onConflict: "answer_id,device_id" },
-    )
+    .insert({
+      answer_id: answerId,
+      device_id: deviceId,
+      zodiac_sign: zodiacSign,
+      body,
+    })
     .select(PUBLIC_REPLY_COLUMNS)
     .single();
 
   if (error) {
-    console.warn("[supabase] upsertPublicReply failed:", error.message);
-    return null;
+    // 23505 unique_violation — 이 답변에 이 기기의 답글이 이미 있다.
+    if (error.code === "23505") return { status: "exists" };
+    console.warn("[supabase] insertPublicReply failed:", error.message);
+    return { status: "failed" };
   }
 
-  return data as unknown as PublicReply;
+  return { status: "saved", reply: data as unknown as PublicReply };
+}
+
+/**
+ * 내 답글 수정. 답글 id와 device_id가 모두 맞는 행만 고친다 — RLS가 USING(true)라 device_id 매칭이
+ * 유일한 소유권 검사다. 행이 없으면 다시 만들지 않고 `missing`을 돌려준다.
+ *
+ * payload에 created_at이 없어 수정해도 보존된다 → "올린 날에만 수정" 규칙이 유지된다.
+ */
+export async function updatePublicReply(
+  replyId: string,
+  deviceId: string,
+  zodiacSign: ZodiacSign | null,
+  body: string,
+): Promise<UpdateReplyResult> {
+  const { data, error } = await supabase
+    .from("question_answer_replies")
+    .update({ zodiac_sign: zodiacSign, body })
+    .eq("id", replyId)
+    .eq("device_id", deviceId)
+    .select(PUBLIC_REPLY_COLUMNS)
+    .maybeSingle();
+
+  if (error) {
+    console.warn("[supabase] updatePublicReply failed:", error.message);
+    return { status: "failed" };
+  }
+  if (!data) return { status: "missing" };
+
+  return { status: "saved", reply: data as unknown as PublicReply };
+}
+
+/**
+ * 이 답변에 남긴 내 답글 하나. 새 답글이 `exists`로 거절됐을 때 기존 답글을 화면에 보여 주려고 쓴다.
+ * 공개 컬럼과 숨김 여부만 읽는다(device_id는 select하지 않는다). 실패하면 던진다.
+ */
+export async function fetchMyReply(
+  answerId: string,
+  deviceId: string,
+): Promise<{ reply: PublicReply; hidden: boolean } | null> {
+  const { data, error } = await supabase
+    .from("question_answer_replies")
+    .select(`${PUBLIC_REPLY_COLUMNS}, hidden_at`)
+    .eq("answer_id", answerId)
+    .eq("device_id", deviceId)
+    .maybeSingle();
+
+  if (error) {
+    console.warn("[supabase] fetchMyReply failed:", error.message);
+    throw error;
+  }
+  if (!data) return null;
+
+  const { hidden_at, ...reply } = data as unknown as PublicReply & {
+    hidden_at: string | null;
+  };
+  return { reply, hidden: hidden_at !== null };
 }
 
 /** id만으로 지우지 않는다. RLS가 USING(true)라 device_id 매칭이 유일한 소유권 검사다. */

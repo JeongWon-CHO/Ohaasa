@@ -10,15 +10,29 @@ import {
 import {
   deletePublicReply,
   fetchMyLikedReplyIds,
+  fetchMyReply,
   fetchMyReplyIds,
   fetchRepliesForAnswers,
   reportReply as reportReplyRemote,
   toggleReplyLike as toggleReplyLikeRemote,
-  upsertPublicReply,
+  insertPublicReply,
+  updatePublicReply,
   type PublicReply,
   type ReportResult,
   REPLY_FETCH_LIMIT,
 } from '@ohaasa/shared/lib/supabase';
+
+/**
+ * - saved: 저장됨
+ * - exists: 새 답글이 거절됨 — 이 답변에 내 답글이 이미 있다. reply는 받아 온 기존 답글(받지 못했으면 null)
+ * - missing: 고치려던 내 답글이 서버에 없다(다른 기기에서 삭제 등). 다시 만들지 않는다
+ * - failed: 네트워크·서버 거절 등
+ */
+export type SaveReplyOutcome =
+  | { status: 'saved' }
+  | { status: 'exists'; reply: PublicReply | null; hidden: boolean }
+  | { status: 'missing' }
+  | { status: 'failed' };
 
 type UseAnswerRepliesResult = {
   /** answer_id → 이 기기에 보이는 답글, 오래된 순. 차단·숨김 필터를 거친 결과다. */
@@ -38,8 +52,15 @@ type UseAnswerRepliesResult = {
    * 상한에 걸려 잘렸으면 null이다. 여기 포함된 답변에 대해서만 "내 답글이 없다"를 믿을 수 있다.
    */
   fetchedFor: ReadonlySet<string> | null;
-  /** 작성·수정 공용. 성공하면 목록에 즉시 반영된다(refetch 없음). */
-  saveReply: (answerId: string, body: string) => Promise<boolean>;
+  /**
+   * replyId가 null이면 새 답글, 있으면 그 답글 수정. 성공하면 목록에 즉시 반영된다(refetch 없음).
+   * 결과는 SaveReplyOutcome 참고.
+   */
+  saveReply: (
+    answerId: string,
+    body: string,
+    replyId: string | null,
+  ) => Promise<SaveReplyOutcome>;
   deleteReply: (replyId: string) => Promise<boolean>;
   toggleReplyLike: (replyId: string) => void;
   reportReply: (replyId: string, reason: ReportReason) => Promise<ReportResult>;
@@ -55,6 +76,9 @@ type UseAnswerRepliesResult = {
  *
  * blockedAuthors는 useAnswerFeed에서 받아온다 — 여기서 따로 읽으면 두 목록이 서로 다른 Set을 보게 된다.
  */
+/** 새 답글 저장이 같은 답변의 삭제 응답을 기다리는 최대 시간 */
+const DELETE_WAIT_MS = 10_000;
+
 export function useAnswerReplies(
   answerIds: string[],
   deviceId: string | null,
@@ -75,6 +99,16 @@ export function useAnswerReplies(
   const [reloadTick, setReloadTick] = useState(0);
 
   const refetch = useCallback(() => setReloadTick((n) => n + 1), []);
+
+  // 저장·삭제로 서버의 답글이 바뀔 때마다 올린다. 조회하는 동안 이 값이 바뀌었으면 그 결과는
+  // 바뀌기 전 상태일 수 있다(지운 내 답글이 남아 있거나 방금 쓴 답글이 빠져 있다). 그대로 반영하면
+  // 화면이 지운 답글을 "이미 남긴 답글"로 보고 새로 쓰던 초안을 정리하므로, 버리고 다시 조회한다.
+  const writeGenRef = useRef(0);
+  // 진행 중인 삭제 요청(답글 id → 답변 id · 끝남). 삭제 요청 중에 끝난 조회는 번호가 같아도 지우는 중인
+  // 답글을 들고 있을 수 있으므로 그 답글을 빼고 반영한다. 새 답글 저장은 같은 답변의 삭제가 끝나기를 기다린다.
+  const pendingDeletesRef = useRef(
+    new Map<string, { answerId: string; settled: Promise<void> }>(),
+  );
 
   // answerIds는 매 렌더 새 배열이고, 원본인 useAnswerFeed.answers도 필터 결과 useMemo라
   // 차단/숨김이 바뀔 때마다 참조가 달라진다. 그대로 deps에 넣으면 무한 refetch가 된다.
@@ -105,6 +139,7 @@ export function useAnswerReplies(
     }
 
     let cancelled = false;
+    const gen = writeGenRef.current;
     setLoading(true);
     setFetchedFor(null);
 
@@ -123,9 +158,21 @@ export function useAnswerReplies(
         return;
       }
       if (cancelled) return;
+      if (writeGenRef.current !== gen) {
+        setReloadTick((n) => n + 1);
+        return;
+      }
+      const complete = list.length < REPLY_FETCH_LIMIT;
+      // 삭제 응답을 기다리지 않는다 — 응답이 끊기면 새로고침이 끝나지 않는다. 삭제가 실패하면
+      // deleteReply가 되돌리고 다시 조회하므로, 지우는 중인 답글은 지워진 것으로 보고 빼 둔다.
+      const deleting = pendingDeletesRef.current;
+      if (deleting.size > 0) {
+        list = list.filter((r) => !deleting.has(r.id));
+        mine = new Map([...mine].filter(([, id]) => !deleting.has(id)));
+      }
       setReplies(list);
       setMyReplyIdByAnswer(mine);
-      setFetchedFor(list.length < REPLY_FETCH_LIMIT ? new Set(ids) : null);
+      setFetchedFor(complete ? new Set(ids) : null);
 
       const liked = await fetchMyLikedReplyIds(
         list.map((r) => r.id),
@@ -143,36 +190,93 @@ export function useAnswerReplies(
   }, [idsKey, deviceId, reloadTick]);
 
   /**
-   * 작성·수정 공용. 일부러 낙관적으로 처리하지 않는다 —
+   * 새 답글은 insert, 수정은 답글 id로 update — 하나의 upsert로 묶으면, 조회 실패로 내 답글을 모르는 채
+   * 띄운 새 작성창이 기존 답글을 덮어쓴다(#121). 일부러 낙관적으로 처리하지 않는다 —
    * id · created_at · author_hash가 전부 서버 생성이고, 공감·삭제·수정기한 판정에 즉시 필요하다.
    * 임시 id를 발급해 나중에 맞추는 쪽이 코드도 실패 모드도 더 많다.
    */
   const saveReply = useCallback(
-    async (answerId: string, body: string): Promise<boolean> => {
+    async (
+      answerId: string,
+      body: string,
+      replyId: string | null,
+    ): Promise<SaveReplyOutcome> => {
       const trimmed = body.trim();
       // 답글에는 나만 보기 개념이 없으므로 별자리 미설정 사용자는 작성할 수 없다.
       // UI가 우회되더라도 null 공개 행이 생기지 않게 저장 경계에서도 차단한다.
-      if (!deviceId || !zodiacSign || trimmed.length === 0) return false;
+      if (!deviceId || !zodiacSign || trimmed.length === 0) return { status: 'failed' };
 
-      const saved = await upsertPublicReply(
-        answerId,
-        deviceId,
-        zodiacSign,
-        trimmed,
-      );
-      if (!saved) return false;
+      // 같은 답변의 내 답글을 지우는 중이면 끝나기를 기다린다. 삭제보다 먼저 서버에 닿으면 옛 답글에 막혀
+      // "이미 있음"이 되고, 곧 지워질 답글이 되살아나 쓰던 본문이 그 답글로 정리된다. 응답이 끊길 수 있어 상한을 둔다.
+      if (replyId === null) {
+        const deleting = [...pendingDeletesRef.current.values()]
+          .filter((d) => d.answerId === answerId)
+          .map((d) => d.settled);
+        if (deleting.length > 0) {
+          await Promise.race([
+            Promise.all(deleting),
+            new Promise((resolve) => setTimeout(resolve, DELETE_WAIT_MS)),
+          ]);
+        }
+      }
 
-      setReplies((prev) => {
-        const idx = prev.findIndex((r) => r.id === saved.id);
-        if (idx === -1) return [...prev, saved];
-        const next = [...prev];
-        next[idx] = saved;
-        return next;
-      });
-      setMyReplyIdByAnswer((prev) => new Map(prev).set(answerId, saved.id));
-      return true;
+      const result =
+        replyId === null
+          ? await insertPublicReply(answerId, deviceId, zodiacSign, trimmed)
+          : await updatePublicReply(replyId, deviceId, zodiacSign, trimmed);
+      if (result.status !== 'failed') writeGenRef.current += 1;
+
+      if (result.status === 'saved') {
+        const saved = result.reply;
+        setReplies((prev) => {
+          const idx = prev.findIndex((r) => r.id === saved.id);
+          if (idx === -1) return [...prev, saved];
+          const next = [...prev];
+          next[idx] = saved;
+          return next;
+        });
+        setMyReplyIdByAnswer((prev) => new Map(prev).set(answerId, saved.id));
+        return { status: 'saved' };
+      }
+
+      if (result.status === 'missing') {
+        // 다른 기기에서 지워졌다. 목록에서도 빼야 새 답글 작성창이 열린다.
+        setReplies((prev) => prev.filter((r) => r.id !== replyId));
+        setMyReplyIdByAnswer((prev) => {
+          if (prev.get(answerId) !== replyId) return prev;
+          const next = new Map(prev);
+          next.delete(answerId);
+          return next;
+        });
+        return { status: 'missing' };
+      }
+
+      if (result.status === 'exists') {
+        // 화면이 모르던 내 답글이 서버에 있다. 받아 와서 목록과 내 답글 id에 반영한다.
+        let mine: Awaited<ReturnType<typeof fetchMyReply>> = null;
+        try {
+          mine = await fetchMyReply(answerId, deviceId);
+        } catch {
+          mine = null;
+        }
+        if (!mine) {
+          // 받아 오지 못했으면 전체를 다시 불러온다 — 성공하면 작성창이 닫힌다.
+          refetch();
+          return { status: 'exists', reply: null, hidden: false };
+        }
+        const { reply, hidden } = mine;
+        if (!hidden) {
+          setReplies((prev) =>
+            prev.some((r) => r.id === reply.id) ? prev : [...prev, reply],
+          );
+        }
+        setMyReplyIdByAnswer((prev) => new Map(prev).set(answerId, reply.id));
+        return { status: 'exists', reply, hidden };
+      }
+
+      return { status: 'failed' };
     },
-    [deviceId, zodiacSign],
+    [deviceId, zodiacSign, refetch],
   );
 
   /** 낙관적으로 지우고, 실패하면 원래 자리에 되돌린다. */
@@ -190,20 +294,32 @@ export function useAnswerReplies(
         return next;
       });
 
-      const ok = await deletePublicReply(replyId, deviceId);
+      // 요청이 끝나면 번호를 올린다 — 요청 중에 시작해 끝난 뒤 도착한 조회는 삭제 전 상태일 수 있다.
+      // 요청 중에 도착한 조회는 위 조회 effect가 이 답글을 빼고 반영한다.
+      const request = deletePublicReply(replyId, deviceId).catch(() => false);
+      const settled = request.then(() => {
+        pendingDeletesRef.current.delete(replyId);
+        writeGenRef.current += 1;
+      });
+      pendingDeletesRef.current.set(replyId, { answerId: removed.answer_id, settled });
+      const ok = await request;
       if (ok) return true;
 
       setReplies((prev) =>
-        [...prev, removed].sort((a, b) =>
+        [...prev.filter((r) => r.id !== removed.id), removed].sort((a, b) =>
           a.created_at.localeCompare(b.created_at),
         ),
       );
       setMyReplyIdByAnswer((prev) =>
         new Map(prev).set(removed.answer_id, removed.id),
       );
+      // 응답만 끊기고 서버에서는 지워졌을 수 있다. 되돌린 내 답글을 확인된 것으로 두면 화면이
+      // 그사이 쓴 새 답글 초안을 "이미 답글이 있다"고 보고 정리하므로, 다시 조회해 확인한다.
+      setFetchedFor(null);
+      refetch();
       return false;
     },
-    [deviceId, replies],
+    [deviceId, replies, refetch],
   );
 
   const toggleReplyLike = useCallback(
