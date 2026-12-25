@@ -766,6 +766,41 @@ for (const platform of ['ios', 'android']) {
     assert.equal(v.world.toasts.length, 0);
   });
 
+  test(platform + ' 신고로 숨겨진 내 답글을 안내의 삭제 버튼으로 지우면 서버에서 지우고 새 작성창을 연다 (실제 답글 훅)', async t => {
+    // 숨겨진 답글은 공개 목록에는 없고 내 답글 id 조회에만 나온다.
+    let server = [{ id: 'r-hidden', answer_id: 'a-other' }];
+    const deletes = [];
+    const real = load(src + 'hooks/useAnswerReplies.ts', {
+      '@ohaasa/shared/lib/contentFilter': { containsObjectionableContent: () => false },
+      '@ohaasa/shared/lib/moderation': { getHiddenReplyIds: async () => new Set() },
+      '@ohaasa/shared/lib/supabase': {
+        REPLY_FETCH_LIMIT: 1000,
+        fetchRepliesForAnswers: async () => [],
+        fetchMyReplyIds: async () => new Map(server.map(r => [r.answer_id, r.id])),
+        fetchMyLikedReplyIds: async () => new Set(),
+        deletePublicReply: async (id, deviceId) => { deletes.push(id + '|' + deviceId); server = server.filter(r => r.id !== id); return true; },
+      },
+      setTimeout,
+    });
+    const v = await mountQuestionView(t, { typeOnMine: false, realThread: true, world: { others: [other] }, repliesHook: real });
+    const card = () => v.answerCard('a-other');
+    const texts = () => card().findAllByType('Text').map(n => n.props.children);
+    assert.ok(texts().includes('신고가 누적되어 내 답글이 숨겨졌어요'));
+    assert.equal(card().findAllByType('TextInput').length, 0);
+
+    const label = card().findAll(n => n.type === 'Text' && n.props.children === '삭제')[0];
+    let button = label.parent;
+    while (button.type !== 'Pressable') button = button.parent;
+    await React.act(async () => button.props.onPress());
+    const dialog = v.root.root.findAllByType('ConfirmDialog').find(d => d.props.visible);
+    await React.act(async () => { await dialog.props.onConfirm(); });
+
+    assert.equal(deletes.join(','), 'r-hidden|device');
+    assert.equal(v.world.toasts.at(-1), '삭제했어요');
+    assert.equal(texts().includes('신고가 누적되어 내 답글이 숨겨졌어요'), false);
+    assert.equal(card().findAllByType('TextInput').length, 1);
+  });
+
   test(platform + ' 저장하는 동안 조회가 끝나 내 답글이 확인되고 저장이 실패하면, 저장이 끝난 뒤 초안을 정리한다', async t => {
     const existing = { id: 'r-old', answer_id: 'a-other', body: '예전 답글', created_at: 'expired', author_hash: 'me', like_count: 0 };
     const v = await mountQuestionView(t, { typeOnMine: false, world: { others: [other], fetchedFor: null } });
@@ -1450,6 +1485,49 @@ for (const platform of ['ios', 'android']) {
     assert.equal(timers.length, 1);
     await React.act(async () => { timers[0](); await saving; });
     assert.equal(calls.join(','), 'a3,a1');
+  });
+}
+
+for (const platform of ['ios', 'android']) {
+  test(platform + ' 목록에 없는 숨겨진 내 답글도 지울 수 있고, 실패하면 내 답글 id를 되돌린다', async t => {
+    let deleteOk = true;
+    let fetches = 0;
+    const deletes = [];
+    const { useAnswerReplies } = load('../../../apps/' + platform + '/src/hooks/useAnswerReplies.ts', {
+      '@ohaasa/shared/lib/contentFilter': { containsObjectionableContent: () => false },
+      '@ohaasa/shared/lib/moderation': { getHiddenReplyIds: async () => new Set() },
+      '@ohaasa/shared/lib/supabase': {
+        REPLY_FETCH_LIMIT: 1000,
+        fetchRepliesForAnswers: async () => { fetches++; return []; },
+        fetchMyReplyIds: async () => new Map([['a1', 'r-hidden']]),
+        fetchMyLikedReplyIds: async () => new Set(),
+        deletePublicReply: async id => { deletes.push(id); return deleteOk; },
+      },
+    });
+    let replies;
+    function Probe() { replies = useAnswerReplies(['a1'], 'device', 'aries', new Set()); return null; }
+    let root;
+    await React.act(async () => { root = renderer.create(React.createElement(Probe)); });
+    t.after(() => React.act(async () => root.unmount()));
+    assert.equal(replies.myReplyIdByAnswer.get('a1'), 'r-hidden');
+    assert.equal(replies.repliesByAnswer.get('a1'), undefined);
+
+    // 내 답글이 아닌 id는 서버에 보내지 않는다.
+    await React.act(async () => { assert.equal(await replies.deleteReply('r-unknown'), false); });
+    assert.equal(deletes.length, 0);
+
+    // 실패하면 내 답글 id를 되돌리고(숨김 안내 유지), 목록에는 넣지 않는다.
+    deleteOk = false;
+    const before = fetches;
+    await React.act(async () => { assert.equal(await replies.deleteReply('r-hidden'), false); });
+    assert.equal(deletes.join(','), 'r-hidden');
+    assert.equal(replies.myReplyIdByAnswer.get('a1'), 'r-hidden');
+    assert.equal(replies.repliesByAnswer.get('a1'), undefined);
+    assert.equal(fetches, before + 1);
+
+    deleteOk = true;
+    await React.act(async () => { assert.equal(await replies.deleteReply('r-hidden'), true); });
+    assert.equal(replies.myReplyIdByAnswer.has('a1'), false);
   });
 }
 

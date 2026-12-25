@@ -286,18 +286,26 @@ export function useAnswerReplies(
     [deviceId, zodiacSign, refetch],
   );
 
-  /** 낙관적으로 지우고, 실패하면 원래 자리에 되돌린다. */
+  /**
+   * 낙관적으로 지우고, 실패하면 원래 자리에 되돌린다.
+   * 신고 누적으로 숨겨진 내 답글은 목록(replies)에 없고 내 답글 id에만 있다 — 그 id로도 지울 수 있어야
+   * 화면의 "숨겨졌어요 + 삭제" 안내가 동작한다(#123).
+   */
   const deleteReply = useCallback(
     async (replyId: string): Promise<boolean> => {
       if (!deviceId) return false;
 
-      const removed = replies.find((r) => r.id === replyId);
-      if (!removed) return false;
+      const removed = replies.find((r) => r.id === replyId) ?? null;
+      const answerId =
+        removed?.answer_id ??
+        [...myReplyIdByAnswer].find(([, id]) => id === replyId)?.[0];
+      if (answerId === undefined) return false;
 
       setReplies((prev) => prev.filter((r) => r.id !== replyId));
       setMyReplyIdByAnswer((prev) => {
+        if (prev.get(answerId) !== replyId) return prev;
         const next = new Map(prev);
-        next.delete(removed.answer_id);
+        next.delete(answerId);
         return next;
       });
 
@@ -308,25 +316,25 @@ export function useAnswerReplies(
         pendingDeletesRef.current.delete(replyId);
         writeGenRef.current += 1;
       });
-      pendingDeletesRef.current.set(replyId, { answerId: removed.answer_id, settled });
+      pendingDeletesRef.current.set(replyId, { answerId, settled });
       const ok = await request;
       if (ok) return true;
 
-      setReplies((prev) =>
-        [...prev.filter((r) => r.id !== removed.id), removed].sort((a, b) =>
-          a.created_at.localeCompare(b.created_at),
-        ),
-      );
-      setMyReplyIdByAnswer((prev) =>
-        new Map(prev).set(removed.answer_id, removed.id),
-      );
+      if (removed) {
+        setReplies((prev) =>
+          [...prev.filter((r) => r.id !== removed.id), removed].sort((a, b) =>
+            a.created_at.localeCompare(b.created_at),
+          ),
+        );
+      }
+      setMyReplyIdByAnswer((prev) => new Map(prev).set(answerId, replyId));
       // 응답만 끊기고 서버에서는 지워졌을 수 있다. 되돌린 내 답글을 확인된 것으로 두면 화면이
       // 그사이 쓴 새 답글 초안을 "이미 답글이 있다"고 보고 정리하므로, 다시 조회해 확인한다.
       setFetchedFor(null);
       refetch();
       return false;
     },
-    [deviceId, replies, refetch],
+    [deviceId, replies, myReplyIdByAnswer, refetch],
   );
 
   const toggleReplyLike = useCallback(
