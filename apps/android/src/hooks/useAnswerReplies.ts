@@ -311,7 +311,18 @@ export function useAnswerReplies(
       });
       pendingDeletesRef.current.set(replyId, { answerId, settled });
       const ok = await request;
-      if (ok) return true;
+      // 응답이 DELETE_WAIT_MS보다 늦으면 그사이 새 답글 저장이 먼저 서버에 닿을 수 있다(saveReply 참고).
+      if (ok) {
+        // "이미 있음" 응답으로 지운 답글이 다시 들어왔을 수 있다 — 한 번 더 뺀다.
+        setReplies((prev) => prev.filter((r) => r.id !== replyId));
+        setMyReplyIdByAnswer((prev) => {
+          if (prev.get(answerId) !== replyId) return prev;
+          const next = new Map(prev);
+          next.delete(answerId);
+          return next;
+        });
+        return true;
+      }
 
       if (removed) {
         setReplies((prev) =>
@@ -320,7 +331,10 @@ export function useAnswerReplies(
           ),
         );
       }
-      setMyReplyIdByAnswer((prev) => new Map(prev).set(answerId, replyId));
+      // 그사이 저장된 새 답글이 있으면 덮어쓰지 않는다.
+      setMyReplyIdByAnswer((prev) =>
+        prev.has(answerId) ? prev : new Map(prev).set(answerId, replyId),
+      );
       // 응답만 끊기고 서버에서는 지워졌을 수 있다. 되돌린 내 답글을 확인된 것으로 두면 화면이
       // 그사이 쓴 새 답글 초안을 "이미 답글이 있다"고 보고 정리하므로, 다시 조회해 확인한다.
       setFetchedFor(null);
