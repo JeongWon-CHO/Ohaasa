@@ -54,6 +54,7 @@ export function ReplyThread({
   const [submitting, setSubmitting] = useState(false);
   // 내 답글이 신고 임계값에 걸려 서버에서 숨겨진 상태. 작성창은 열어주지 않고(우회 작성 방지)
   // 삭제 경로만 남긴다 — 없으면 본인이 자기 글을 내릴 방법이 사라진다.
+  // 지우면 이 답변에 작성창이 다시 열리고 새 답글은 신고 0건부터 센다(의도된 동작 → notes/community.md).
   const myReplyHidden =
     myReplyId !== null && !replies.some((r) => r.id === myReplyId);
 
