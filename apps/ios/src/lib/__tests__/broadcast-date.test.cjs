@@ -1275,8 +1275,9 @@ for (const platform of ['ios', 'android']) {
   });
 }
 
-for (const platform of ['ios', 'android']) {
-  test(platform + ' 조회하는 동안 답글을 지우거나 저장했으면 그 조회 결과는 버리고 다시 조회한다', async t => {
+// 신고로 숨겨진 내 답글(hidden)은 목록 조회에 오지 않고 내 답글 id 조회에만 온다 — 같은 경합을 두 경우 모두 확인한다.
+for (const [platform, hiddenFirst] of [['ios', false], ['android', false], ['ios', true], ['android', true]]) {
+  test(platform + (hiddenFirst ? ' 숨겨진 내 답글을' : '') + ' 조회하는 동안 답글을 지우거나 저장했으면 그 조회 결과는 버리고 다시 조회한다', async t => {
     const pending = [];
     // 서버 상태. 조회는 시작한 시점의 상태를 읽는다.
     let server = [];
@@ -1287,7 +1288,7 @@ for (const platform of ['ios', 'android']) {
       '@ohaasa/shared/lib/moderation': { getHiddenReplyIds: async () => new Set() },
       '@ohaasa/shared/lib/supabase': {
         REPLY_FETCH_LIMIT: 1000,
-        fetchRepliesForAnswers: () => { const snap = [...server]; const d = deferred(); pending.push(() => d.resolve(snap)); return d.promise; },
+        fetchRepliesForAnswers: () => { const snap = server.filter(r => !r.hidden); const d = deferred(); pending.push(() => d.resolve(snap)); return d.promise; },
         fetchMyReplyIds: async () => new Map(server.map(r => [r.answer_id, r.id])),
         fetchMyLikedReplyIds: async () => new Set(),
         deletePublicReply: async id => { await deleteGate?.promise; server = server.filter(r => r.id !== id); return true; },
@@ -1297,7 +1298,7 @@ for (const platform of ['ios', 'android']) {
     let replies;
     function Probe() { replies = useAnswerReplies(['a1'], 'device', 'aries', new Set()); return null; }
     let root;
-    server = [reply('r1', '지울 답글')];
+    server = [{ ...reply('r1', '지울 답글'), hidden: hiddenFirst }];
     await React.act(async () => { root = renderer.create(React.createElement(Probe)); });
     t.after(() => React.act(async () => root.unmount()));
     await React.act(async () => pending.at(-1)());
