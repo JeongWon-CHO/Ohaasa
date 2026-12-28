@@ -2,8 +2,7 @@ import { sourceLabel, usesMezamashi } from '@ohaasa/shared/lib/horoscopePresenta
 // import { BroadcastPicker } from '@/src/components/BroadcastPicker';
 import { MezamashiFortune } from '@/src/components/MezamashiFortune';
 import { isTodayHoroscope } from '@ohaasa/shared/lib/horoscopeDate';
-import { useCallback, useRef, useState } from 'react';
-import { router } from 'expo-router';
+import { useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -13,10 +12,6 @@ import {
   Text,
   View,
 } from 'react-native';
-import { RankingRow } from '@/src/components/final/RankingRow';
-
-
-import { useFocusEffect } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 
 import {
@@ -98,15 +93,6 @@ export default function TodayScreen() {
 
   const scrollRef = useRef<ScrollView>(null);
   const [dateSheetVisible, setDateSheetVisible] = useState(false);
-  const navigatingRef = useRef(false);
-  const multiTouchRef = useRef(false);
-
-  useFocusEffect(
-    useCallback(() => {
-      navigatingRef.current = false;
-      multiTouchRef.current = false;
-    }, []),
-  );
 
   const { pushSheetVisible, handlePushAccept, handlePushDecline } =
     usePushPermissionPrompt({ loading, zodiacSign });
@@ -153,9 +139,6 @@ export default function TodayScreen() {
 
       <ScrollView
         ref={scrollRef}
-        onTouchStart={event => {
-          multiTouchRef.current = event.nativeEvent.touches.length > 1;
-        }}
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
         bounces={false}
@@ -217,30 +200,6 @@ export default function TodayScreen() {
                 <GogoInfoGrid horoscope={horoscope} style={styles.infoGrid} />
               </>
             )}
-
-            <View style={styles.rankings}>
-              <Text style={styles.sectionTitle}>
-                {isToday ? '오늘의 전체 순위' : '그날의 전체 순위'}
-              </Text>
-              {horoscopes.map((horoscope) => (
-                <RankingRow
-                  horoscope={horoscope}
-                  isMine={horoscope.zodiac_sign === zodiacSign}
-                  key={horoscope.zodiac_sign}
-                  onPress={() => {
-                    if (navigatingRef.current || multiTouchRef.current) return;
-                    navigatingRef.current = true;
-                    router.push({
-                      pathname: '/zodiac/[sign]',
-                      params: {
-                        sign: horoscope.zodiac_sign,
-                        ...(selectedDate ? { date: selectedDate } : {}),
-                      },
-                    });
-                  }}
-                />
-              ))}
-            </View>
           </>
         ) : (
           <View style={styles.emptyWrap}>
@@ -296,7 +255,7 @@ const styles = StyleSheet.create({
     maxWidth: layout.maxContentWidth,
     alignSelf: 'center',
   },
-  content: { paddingBottom: 64 },
+  content: { paddingBottom: 24 },
 
   pillWrap: {
     marginTop: 12,
@@ -319,21 +278,6 @@ const styles = StyleSheet.create({
     gap: 10,
     marginTop: 12,
     marginHorizontal: 24,
-  },
-  rankings: {
-    marginTop: 26,
-    paddingHorizontal: 18,
-    gap: 7,
-  },
-  sectionTitle: {
-    marginHorizontal: 10,
-    fontSize: 18,
-    lineHeight: 24,
-    fontFamily: 'NotoSansKR_400Regular',
-    includeFontPadding: false,
-    color: colors.text,
-    paddingTop: 6,
-    paddingBottom: 6,
   },
   emptyWrap: {
     marginTop: 40,

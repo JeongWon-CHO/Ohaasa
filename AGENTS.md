@@ -37,7 +37,7 @@ GitHub Actions — 크롤링은 수동 비상용(crawl-and-notify.yml)만 남았
 ## 코드 배치
 
 - `packages/shared/src/` (`@ohaasa/shared`) — 두 앱 공통: `context`(Zodiac · HoroscopeDate) · `lib`(Supabase 호출 · AsyncStorage 모듈 · 캐시 · 금칙어 필터) · `hooks` · `constants` · `types`. **플랫폼 무관 로직은 기본적으로 여기에 둔다.**
-- `apps/<플랫폼>/app/` — expo-router 화면. 탭 구성이 플랫폼마다 다르다(Android 4탭: 오늘·통계·커뮤니티·설정 / iOS 5탭: 오늘·일기·통계·커뮤니티·My).
+- `apps/<플랫폼>/app/` — expo-router 화면. 탭 구성이 플랫폼마다 다르다(Android 5탭: 오늘·순위·통계·커뮤니티·설정 / iOS 5탭: 오늘·일기·통계·커뮤니티·My).
 - `apps/<플랫폼>/src/` — 플랫폼별 UI 컴포넌트·훅, 알림(`lib/notifications.ts`). iOS 전용: journal · sketch · 커뮤니티 약관 · 차단 큐.
 - `backend/src/` — `crawler`(아사히) · `gogo` · `mezamashi` · `wich` · `translator` · `db` · `lambda`(핸들러) · `main.ts`(CLI). `notifications/`는 **미사용 코드**다(→ notes/notifications.md).
 - `infra/aws/` — SAM 템플릿 · 상태 머신 · 운영 스크립트.

@@ -81,6 +81,15 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen
+        name="rankings"
+        options={{
+          title: "순위",
+          tabBarIcon: ({ color }) => (
+            <TabBarIcon name="list-ol" color={color} />
+          ),
+        }}
+      />
+      <Tabs.Screen
         name="stats"
         options={{
           title: "통계",
