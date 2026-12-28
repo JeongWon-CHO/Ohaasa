@@ -55,6 +55,8 @@ export default function TabLayout() {
         headerShown: false,
         tabBarActiveTintColor: colors.apricotDark,
         tabBarInactiveTintColor: colors.textSoft,
+        // 탭이 5개라 글자 크기를 크게 설정하면 "커뮤니티"가 잘린다.
+        tabBarAllowFontScaling: false,
         tabBarLabelStyle: {
           fontSize: 11,
           lineHeight: 14,

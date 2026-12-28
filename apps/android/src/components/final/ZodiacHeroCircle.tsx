@@ -40,6 +40,8 @@ export function ZodiacHeroCircle({
   const { glowSize, ringSize, badgeSize, circleGap, rank: rankSize } =
     VARIANTS[variant];
   const glowCenter = glowSize / 2;
+  // 공유 이미지는 높이가 고정이라 기기의 글자 크기 설정을 따르면 잘린다.
+  const allowFontScaling = variant !== "share";
   const label =
     isToday === undefined ? null : isToday ? "오늘의 운세" : "그날의 운세";
 
@@ -50,10 +52,10 @@ export function ZodiacHeroCircle({
         accessibilityLabel={label ? `${label} ${rank}위` : `${rank}위`}
         style={styles.rankGroup}
       >
-        {label && <Text style={styles.label}>{label}</Text>}
-        <Text style={[styles.rank, rankSize]}>
+        {label && <Text allowFontScaling={allowFontScaling} style={styles.label}>{label}</Text>}
+        <Text allowFontScaling={allowFontScaling} style={[styles.rank, rankSize]}>
           {rank}
-          <Text style={styles.rankUnit}> 위</Text>
+          <Text allowFontScaling={allowFontScaling} style={styles.rankUnit}> 위</Text>
         </Text>
       </View>
 
@@ -93,8 +95,8 @@ export function ZodiacHeroCircle({
         </View>
       </View>
 
-      <Text style={styles.name}>{zodiac.ko}</Text>
-      <Text style={styles.sub}>
+      <Text allowFontScaling={allowFontScaling} style={styles.name}>{zodiac.ko}</Text>
+      <Text allowFontScaling={allowFontScaling} style={styles.sub}>
         {zodiac.en} · {zodiac.dateRange}
       </Text>
     </View>
@@ -122,7 +124,7 @@ const styles = StyleSheet.create({
     fontFamily: "NotoSansKR_600SemiBold",
     includeFontPadding: false,
     letterSpacing: -1,
-    color: colors.apricotDark,
+    color: colors.apricotDeep,
   },
   rankUnit: {
     fontSize: 18,

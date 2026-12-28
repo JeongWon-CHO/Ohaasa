@@ -35,6 +35,12 @@ export default function RankingsScreen() {
     useAllHoroscopes({ date: selectedDate });
   const navigatingRef = useRef(false);
   const multiTouchRef = useRef(false);
+  const scrollRef = useRef<ScrollView>(null);
+  // 캐시(60초)가 지난 뒤 돌아오면 목록이 다시 그려지므로, 같은 방송일이면 보던 위치로 되돌린다.
+  const lastScrollRef = useRef<{ date: string | null; y: number }>({
+    date: null,
+    y: 0,
+  });
   const [dateSheetVisible, setDateSheetVisible] = useState(false);
 
   useFocusEffect(
@@ -102,7 +108,9 @@ export default function RankingsScreen() {
 
         {/* Section title */}
         <View style={styles.titleWrap}>
-          <Text style={styles.sectionTitle}>{sectionTitle}</Text>
+          {horoscopes.length > 0 && (
+            <Text style={styles.sectionTitle}>{sectionTitle}</Text>
+          )}
         </View>
 
         {refreshFailed && (
@@ -136,6 +144,21 @@ export default function RankingsScreen() {
           </View>
         ) : (
           <ScrollView
+            key={horoscopes[0].date}
+            ref={scrollRef}
+            onScroll={(event) => {
+              lastScrollRef.current = {
+                date: horoscopes[0].date,
+                y: event.nativeEvent.contentOffset.y,
+              };
+            }}
+            scrollEventThrottle={16}
+            onContentSizeChange={() => {
+              const { date, y } = lastScrollRef.current;
+              if (date === horoscopes[0].date && y > 0) {
+                scrollRef.current?.scrollTo({ y, animated: false });
+              }
+            }}
             onTouchStart={(event) => {
               multiTouchRef.current = event.nativeEvent.touches.length > 1;
             }}
@@ -188,6 +211,7 @@ const styles = StyleSheet.create({
   titleWrap: {
     marginTop: 10,
     marginHorizontal: 28,
+    minHeight: 36,
     zIndex: 1,
   },
   sectionTitle: {

@@ -34,7 +34,7 @@ function LuckyRow({
   if (value === null) return null;
   return (
     <View style={[infoStyles.row, inline && infoStyles.inlineRow]}>
-      <Text style={infoStyles.rowLabel}>{label}</Text>
+      <Text allowFontScaling={false} style={infoStyles.rowLabel}>{label}</Text>
       <View
         style={[
           infoStyles.rowValueContainer,
@@ -45,7 +45,7 @@ function LuckyRow({
           style={[infoStyles.wordsRow, inline && infoStyles.inlineWordsRow]}
         >
           {value.split(' ').map((word, i) => (
-            <Text key={i} style={infoStyles.rowValue}>
+            <Text allowFontScaling={false} key={i} style={infoStyles.rowValue}>
               {word}
             </Text>
           ))}
@@ -101,7 +101,7 @@ function ShareInfoGrid({
     <View style={infoStyles.grid}>
       {hasLucky && (
         <View style={infoStyles.card}>
-          <Text style={infoStyles.cardHeader}>행운 아이템</Text>
+          <Text allowFontScaling={false} style={infoStyles.cardHeader}>행운 아이템</Text>
           <LuckyRow
             label="장소"
             value={horoscope.lucky_place_ko ?? horoscope.lucky_place}
@@ -112,10 +112,10 @@ function ShareInfoGrid({
       )}
       {hasScore && (
         <View style={infoStyles.card}>
-          <Text style={infoStyles.cardHeader}>오늘의 운 ✦</Text>
+          <Text allowFontScaling={false} style={infoStyles.cardHeader}>오늘의 운 ✦</Text>
           {scoreRows.map(({ label, value }) => (
             <View key={label} style={infoStyles.starRow}>
-              <Text style={infoStyles.starLabel}>{label}</Text>
+              <Text allowFontScaling={false} style={infoStyles.starLabel}>{label}</Text>
               <View style={infoStyles.stars}>
                 {Array.from({ length: scale }).map((_, i) => (
                   <FontAwesome
@@ -156,7 +156,7 @@ export const ShareCard = forwardRef<View, ShareCardProps>(
         <LinearGradient colors={gradients.screen} style={styles.card}>
           <View style={styles.content}>
             {/* 날짜 */}
-            <Text style={styles.header}>✦ {dateLabel} ✦</Text>
+            <Text allowFontScaling={false} style={styles.header}>✦ {dateLabel} ✦</Text>
 
             {/* 바로 위에 날짜가 있어 "오늘의 운세" 문구는 생략한다. */}
             <ZodiacHeroCircle
@@ -170,6 +170,7 @@ export const ShareCard = forwardRef<View, ShareCardProps>(
               <View style={styles.adviceBox}>
                 <View style={styles.adviceContent}>
                   <Text
+                    allowFontScaling={false}
                     style={[styles.advice, { fontSize: adviceFontSize }]}
                     textBreakStrategy="simple"
                   >

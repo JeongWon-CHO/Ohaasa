@@ -9,6 +9,8 @@ export const colors = {
   yellow: '#F5D98B',
   apricot: '#F0B89A',
   apricotDark: '#D98A68',
+  // 큰 순위 숫자용. apricotDark보다 진하게 해 가독성을 높인다(명암비 약 2.7:1, 3:1에는 조금 못 미침).
+  apricotDeep: '#CF7D5A',
   lavender: '#D4C5E8',
   text: '#2C2416',
   textMid: '#6B5C48',

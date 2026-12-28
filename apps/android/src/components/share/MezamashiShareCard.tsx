@@ -17,8 +17,8 @@ function InfoRow({ label, value }: { label: string; value: string | null }) {
   if (!value) return null;
   return (
     <View style={styles.row}>
-      <Text style={styles.label}>{label}</Text>
-      <Text style={styles.value} lineBreakStrategyIOS="hangul-word">
+      <Text allowFontScaling={false} style={styles.label}>{label}</Text>
+      <Text allowFontScaling={false} style={styles.value} lineBreakStrategyIOS="hangul-word">
         {value}
       </Text>
     </View>
@@ -34,7 +34,7 @@ export const MezamashiShareCard = forwardRef<View, MezamashiShareCardProps>(
       <View ref={ref} style={styles.wrapper} collapsable={false}>
         <LinearGradient colors={gradients.screen} style={styles.card}>
           <View style={styles.heading}>
-            <Text style={styles.date}>
+            <Text allowFontScaling={false} style={styles.date}>
               ✦ {month}월 {day}일 {label} ✦
             </Text>
             {/* 바로 위에 날짜가 있어 "오늘의 운세" 문구는 생략한다. */}
@@ -46,13 +46,13 @@ export const MezamashiShareCard = forwardRef<View, MezamashiShareCardProps>(
           </View>
 
           <View style={styles.panel}>
-            <Text style={styles.advice} lineBreakStrategyIOS="hangul-word">
+            <Text allowFontScaling={false} style={styles.advice} lineBreakStrategyIOS="hangul-word">
               {horoscope.advice_ko ?? horoscope.advice}
             </Text>
           </View>
 
           <View style={styles.panel}>
-            <Text style={styles.sectionTitle}>오늘의 행운</Text>
+            <Text allowFontScaling={false} style={styles.sectionTitle}>오늘의 행운</Text>
             <InfoRow
               label="행운 포인트"
               value={horoscope.lucky_point_ko ?? horoscope.lucky_point}
