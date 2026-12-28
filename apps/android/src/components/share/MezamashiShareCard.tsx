@@ -43,7 +43,9 @@ export const MezamashiShareCard = forwardRef<View, MezamashiShareCardProps>(
             </Text>
             <ZodiacHeroCircle
               zodiac={zodiac}
-              rankPillText={`${isTodayHoroscope(horoscope.date) ? '오늘의 운세' : '그날의 운세'} ${horoscope.rank}위`}
+              rank={horoscope.rank}
+              isToday={isTodayHoroscope(horoscope.date)}
+              variant="share"
             />
           </View>
 
@@ -100,6 +102,7 @@ const styles = StyleSheet.create({
   heading: {
     alignItems: 'center',
     flexShrink: 0,
+    gap: 20,
     marginBottom: 8,
   },
   date: {

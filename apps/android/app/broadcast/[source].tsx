@@ -99,7 +99,11 @@ function BroadcastFortune({ source }: { source: HoroscopeSource }) {
                 <Feather name="chevron-down" size={12} color={colors.textSoft} />
               </Pressable>
             </View>
-            <ZodiacHeroCircle zodiac={zodiac} rankPillText={`${isTodayHoroscope(horoscope.date) ? '오늘의 운세' : '그날의 운세'} ${horoscope.rank}위`} />
+            <ZodiacHeroCircle
+              zodiac={zodiac}
+              rank={horoscope.rank}
+              isToday={isTodayHoroscope(horoscope.date)}
+            />
             {usesMezamashi(horoscope) && horoscope.mezamashi ? (
               <MezamashiFortune horoscope={horoscope.mezamashi} showHeading={false} />
             ) : null}

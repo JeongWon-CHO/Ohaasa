@@ -15,10 +15,8 @@ import { LinearGradient } from 'expo-linear-gradient';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Feather } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import Svg, { Circle, Defs, RadialGradient, Stop } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { ConstellationBadge } from '@/src/components/final/ConstellationBadge';
 import {
   CircleDeco,
   MoonDeco,
@@ -26,6 +24,7 @@ import {
 } from '@/src/components/final/ScreenDeco';
 import { DatePill } from '@/src/components/final/DatePill';
 import { GogoInfoGrid } from '@/src/components/final/GogoInfoGrid';
+import { ZodiacHeroCircle } from '@/src/components/final/ZodiacHeroCircle';
 import { HoroscopeCard } from '@/src/components/HoroscopeCard';
 import { ResponsiveContainer } from '@/src/components/common/ResponsiveContainer';
 import { colors, gradients } from '@/src/constants/design';
@@ -60,11 +59,6 @@ export default function ZodiacDetailScreen() {
   const horoscope = validSign
     ? (horoscopes.find((h) => h.zodiac_sign === validSign) ?? null)
     : null;
-
-  const isToday = isTodayHoroscope(horoscope?.date);
-  const rankPillText = isToday
-    ? `오늘의 운세 ${horoscope?.rank}위`
-    : `그날의 운세 ${horoscope?.rank}위`;
 
   return (
     <LinearGradient colors={gradients.screen} style={styles.fill}>
@@ -171,71 +165,11 @@ export default function ZodiacDetailScreen() {
           ) : (
             <>
               {/* Hero */}
-              <View style={styles.hero}>
-                <LinearGradient
-                  colors={[colors.yellow, colors.apricot]}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 1 }}
-                  style={styles.rankPill}
-                >
-                  <Text style={styles.rankPillText}>{rankPillText}</Text>
-                </LinearGradient>
-
-                <View style={styles.circleOuter}>
-                  <Svg
-                    width={128}
-                    height={128}
-                    style={{ position: 'absolute', top: -16, left: -16 }}
-                  >
-                    <Defs>
-                      <RadialGradient
-                        id="detailCircleGlow"
-                        cx="50%"
-                        cy="50%"
-                        r="50%"
-                      >
-                        <Stop
-                          offset="0%"
-                          stopColor="#F0B89A"
-                          stopOpacity={0.58}
-                        />
-                        <Stop
-                          offset="45%"
-                          stopColor="#F5D98B"
-                          stopOpacity={0.3}
-                        />
-                        <Stop
-                          offset="80%"
-                          stopColor="#FAF6F0"
-                          stopOpacity={0.12}
-                        />
-                        <Stop
-                          offset="100%"
-                          stopColor="#FAF6F0"
-                          stopOpacity={0}
-                        />
-                      </RadialGradient>
-                    </Defs>
-                    <Circle
-                      cx={64}
-                      cy={64}
-                      r={64}
-                      fill="url(#detailCircleGlow)"
-                    />
-                  </Svg>
-                  <View style={styles.circleDash} />
-                  <View style={styles.circleBadge}>
-                    <ConstellationBadge sign={zodiac.sign} size={76} />
-                  </View>
-                </View>
-
-                <View style={styles.zodiacText}>
-                  <Text style={styles.zodiacName}>{zodiac.ko}</Text>
-                  <Text style={styles.zodiacSub}>
-                    {zodiac.en} · {zodiac.dateRange}
-                  </Text>
-                </View>
-              </View>
+              <ZodiacHeroCircle
+                zodiac={zodiac}
+                rank={horoscope.rank}
+                isToday={isTodayHoroscope(horoscope.date)}
+              />
 
               {/* Fortune card */}
               {usesMezamashi(horoscope) && horoscope.mezamashi ? (
@@ -335,73 +269,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: colors.apricotDark,
     textAlign: 'center',
-  },
-
-  hero: {
-    marginTop: 28,
-    alignItems: 'center',
-  },
-  rankPill: {
-    borderRadius: 20,
-    paddingVertical: 4,
-    paddingHorizontal: 18,
-    marginBottom: 16,
-    shadowColor: colors.apricot,
-    shadowOpacity: 0.5,
-    shadowRadius: 7,
-    shadowOffset: { width: 0, height: 4 },
-  },
-  rankPillText: {
-    fontSize: 12,
-    lineHeight: 16,
-    fontFamily: 'NotoSansKR_500Medium',
-    includeFontPadding: false,
-    color: '#FFFDF9',
-    letterSpacing: 0.66,
-  },
-  circleOuter: {
-    width: 100,
-    height: 100,
-    marginVertical: 12,
-  },
-  circleDash: {
-    position: 'absolute',
-    top: -8,
-    bottom: -8,
-    left: -8,
-    right: -8,
-    borderRadius: 56,
-    borderWidth: 1,
-    borderStyle: 'dashed',
-    borderColor: 'rgba(217,138,104,0.32)',
-  },
-  circleBadge: {
-    position: 'absolute',
-    top: 0,
-    bottom: 0,
-    left: 0,
-    right: 0,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  zodiacText: {
-    alignItems: 'center',
-    marginTop: 10,
-  },
-  zodiacName: {
-    fontSize: 20,
-    lineHeight: 28,
-    fontFamily: 'NotoSansKR_400Regular',
-    includeFontPadding: false,
-    color: colors.text,
-  },
-  zodiacSub: {
-    fontSize: 11,
-    lineHeight: 16,
-    fontFamily: 'NotoSansKR_400Regular',
-    includeFontPadding: false,
-    color: colors.textSoft,
-    marginTop: 3,
   },
 
   fortuneCard: {

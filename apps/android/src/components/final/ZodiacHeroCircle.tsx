@@ -1,66 +1,70 @@
 import { StyleSheet, Text, View } from "react-native";
-import { LinearGradient } from "expo-linear-gradient";
 import Svg, { Circle, Defs, RadialGradient, Stop } from "react-native-svg";
 
 import { ConstellationBadge } from "@/src/components/final/ConstellationBadge";
 import { colors } from "@/src/constants/design";
 import type { ZodiacInfo } from "@ohaasa/shared/constants/zodiac";
-import { useScreenSize } from "@ohaasa/shared/hooks/useScreenSize";
 
-const SCREEN_CONFIG = {
-  android: {
-    circleSize: 100,
-    badgeSize: 76,
-    glowSize: 128,
-    glowCenter: 64,
-    dashRadius: 56,
+// screen: 앱 화면 · share: 높이가 고정된 공유 이미지(조금 작게)
+const VARIANTS = {
+  screen: {
+    glowSize: 148,
+    ringSize: 132,
+    badgeSize: 86,
+    circleGap: 18,
+    rank: { fontSize: 44, lineHeight: 52 },
   },
-  ios: {
-    circleSize: 110,
-    badgeSize: 84,
-    glowSize: 141,
-    glowCenter: 70,
-    dashRadius: 62,
+  share: {
+    glowSize: 132,
+    ringSize: 116,
+    badgeSize: 76,
+    circleGap: 8,
+    rank: { fontSize: 36, lineHeight: 44 },
   },
 } as const;
 
 interface ZodiacHeroCircleProps {
   zodiac: ZodiacInfo;
-  rankPillText: string;
+  rank: number;
+  /** 방송일이 오늘인지 — 지난 날짜는 "그날의 운세"로 표시한다. */
+  isToday: boolean;
+  variant?: keyof typeof VARIANTS;
 }
 
-export function ZodiacHeroCircle({ zodiac, rankPillText }: ZodiacHeroCircleProps) {
-  const cfg = SCREEN_CONFIG[useScreenSize()];
+export function ZodiacHeroCircle({
+  zodiac,
+  rank,
+  isToday,
+  variant = "screen",
+}: ZodiacHeroCircleProps) {
+  const { glowSize, ringSize, badgeSize, circleGap, rank: rankSize } =
+    VARIANTS[variant];
+  const glowCenter = glowSize / 2;
+  const label = isToday ? "오늘의 운세" : "그날의 운세";
 
   return (
-    <View style={styles.hero}>
-      <LinearGradient
-        colors={[colors.yellow, colors.apricot]}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
-        style={styles.rankPill}
+    <View style={[styles.hero, variant === "screen" && styles.screen]}>
+      <View
+        accessible
+        accessibilityLabel={`${label} ${rank}위`}
+        style={styles.rankGroup}
       >
-        <Text style={styles.rankPillText}>{rankPillText}</Text>
-      </LinearGradient>
+        <Text style={styles.label}>{label}</Text>
+        <Text style={[styles.rank, rankSize]}>
+          {rank}
+          <Text style={styles.rankUnit}> 위</Text>
+        </Text>
+      </View>
 
       <View
         style={[
-          styles.circleOuter,
-          { width: cfg.circleSize, height: cfg.circleSize },
+          styles.circle,
+          { width: glowSize, height: glowSize, marginTop: circleGap },
         ]}
       >
-        <Svg
-          width={cfg.glowSize}
-          height={cfg.glowSize}
-          style={{ position: "absolute", top: -16, left: -16 }}
-        >
+        <Svg width={glowSize} height={glowSize} style={StyleSheet.absoluteFill}>
           <Defs>
-            <RadialGradient
-              id="todayCircleGlowGradient"
-              cx="50%"
-              cy="50%"
-              r="50%"
-            >
+            <RadialGradient id="zodiacHeroGlow" cx="50%" cy="50%" r="50%">
               <Stop offset="0%" stopColor="#F0B89A" stopOpacity={0.58} />
               <Stop offset="45%" stopColor="#F5D98B" stopOpacity={0.3} />
               <Stop offset="80%" stopColor="#FAF6F0" stopOpacity={0.12} />
@@ -68,24 +72,30 @@ export function ZodiacHeroCircle({ zodiac, rankPillText }: ZodiacHeroCircleProps
             </RadialGradient>
           </Defs>
           <Circle
-            cx={cfg.glowCenter}
-            cy={cfg.glowCenter}
-            r={cfg.glowCenter}
-            fill="url(#todayCircleGlowGradient)"
+            cx={glowCenter}
+            cy={glowCenter}
+            r={glowCenter}
+            fill="url(#zodiacHeroGlow)"
           />
         </Svg>
-        <View style={[styles.circleDash, { borderRadius: cfg.dashRadius }]} />
-        <View style={styles.circleBadge}>
-          <ConstellationBadge sign={zodiac.sign} size={cfg.badgeSize} />
+        <View
+          style={[
+            styles.ring,
+            {
+              width: ringSize,
+              height: ringSize,
+              borderRadius: ringSize / 2,
+            },
+          ]}
+        >
+          <ConstellationBadge sign={zodiac.sign} size={badgeSize} />
         </View>
       </View>
 
-      <View style={styles.zodiacText}>
-        <Text style={styles.zodiacName}>{zodiac.ko}</Text>
-        <Text style={styles.zodiacSub}>
-          {zodiac.en} · {zodiac.dateRange}
-        </Text>
-      </View>
+      <Text style={styles.name}>{zodiac.ko}</Text>
+      <Text style={styles.sub}>
+        {zodiac.en} · {zodiac.dateRange}
+      </Text>
     </View>
   );
 }
@@ -93,61 +103,55 @@ export function ZodiacHeroCircle({ zodiac, rankPillText }: ZodiacHeroCircleProps
 const styles = StyleSheet.create({
   hero: {
     alignItems: "center",
-    marginTop: 24,
   },
-  rankPill: {
-    borderRadius: 20,
-    paddingVertical: 5,
-    paddingHorizontal: 18,
-    marginBottom: 18,
-    shadowColor: colors.apricot,
-    shadowOpacity: 0.5,
-    shadowRadius: 7,
-    shadowOffset: { width: 0, height: 4 },
+  screen: {
+    marginTop: 32,
   },
-  rankPillText: {
-    fontSize: 11,
-    lineHeight: 14,
-    paddingVertical: 1,
+  rankGroup: {
+    alignItems: "center",
+  },
+  label: {
+    fontSize: 12,
+    lineHeight: 18,
+    fontFamily: "NotoSansKR_400Regular",
+    includeFontPadding: false,
+    color: colors.textMid,
+  },
+  rank: {
     fontFamily: "NotoSansKR_600SemiBold",
-    color: "#FFFDF9",
+    includeFontPadding: false,
+    letterSpacing: -1,
+    color: colors.apricotDark,
   },
-  circleOuter: {
-    marginVertical: 10,
+  rankUnit: {
+    fontSize: 18,
+    fontFamily: "NotoSansKR_500Medium",
+    letterSpacing: 0,
+    color: colors.text,
   },
-  circleDash: {
-    position: "absolute",
-    top: -8,
-    bottom: -8,
-    left: -8,
-    right: -8,
+  circle: {
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  ring: {
+    alignItems: "center",
+    justifyContent: "center",
     borderWidth: 1,
     borderStyle: "dashed",
     borderColor: "rgba(217,138,104,0.32)",
   },
-  circleBadge: {
-    position: "absolute",
-    top: 0,
-    bottom: 0,
-    left: 0,
-    right: 0,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  zodiacText: {
-    alignItems: "center",
-    marginTop: 10,
-  },
-  zodiacName: {
-    fontFamily: "NotoSansKR_400Regular",
+  name: {
+    marginTop: 6,
     fontSize: 20,
     lineHeight: 28,
+    fontFamily: "NotoSansKR_400Regular",
+    includeFontPadding: false,
     color: colors.text,
   },
-  zodiacSub: {
+  sub: {
+    marginTop: 2,
     fontSize: 12,
     lineHeight: 18,
     color: colors.textSoft,
-    marginTop: 4,
   },
 });

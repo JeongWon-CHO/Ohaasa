@@ -3,6 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import type { ComponentProps } from 'react';
 import type { MezamashiHoroscope } from '@ohaasa/shared/types/mezamashi';
 import { ZODIAC_MAP } from '@ohaasa/shared/constants/zodiac';
+import { isTodayHoroscope } from '@ohaasa/shared/lib/horoscopeDate';
 
 import { HoroscopeCard } from '@/src/components/HoroscopeCard';
 import { DatePill } from '@/src/components/final/DatePill';
@@ -63,7 +64,8 @@ export function MezamashiFortune({
           </View>
           <ZodiacHeroCircle
             zodiac={ZODIAC_MAP[horoscope.zodiac_sign]}
-            rankPillText={`별자리 운세 ${horoscope.rank}위`}
+            rank={horoscope.rank}
+            isToday={isTodayHoroscope(horoscope.date)}
           />
         </>
       )}

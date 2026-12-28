@@ -98,9 +98,6 @@ export default function TodayScreen() {
     usePushPermissionPrompt({ loading, zodiacSign });
 
   const isToday = isTodayHoroscope(horoscope?.date);
-  const rankPillText = isToday
-    ? `오늘의 운세 ${horoscope?.rank}위`
-    : `그날의 운세 ${horoscope?.rank}위`;
 
   return (
     <LinearGradient colors={gradients.screen} style={styles.fill}>
@@ -181,7 +178,11 @@ export default function TodayScreen() {
           </View>
         ) : zodiac && horoscope ? (
           <>
-            <ZodiacHeroCircle zodiac={zodiac} rankPillText={rankPillText} />
+            <ZodiacHeroCircle
+              zodiac={zodiac}
+              rank={horoscope.rank}
+              isToday={isToday}
+            />
 
             {/* Fortune card */}
             {usesMezamashi(horoscope) && horoscope.mezamashi ? (
