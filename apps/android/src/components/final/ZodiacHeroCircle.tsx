@@ -26,8 +26,8 @@ const VARIANTS = {
 interface ZodiacHeroCircleProps {
   zodiac: ZodiacInfo;
   rank: number;
-  /** 방송일이 오늘인지 — 지난 날짜는 "그날의 운세"로 표시한다. */
-  isToday: boolean;
+  /** 순위 위 문구를 "오늘의 운세"·"그날의 운세"로 정한다. 생략하면 문구를 숨긴다. */
+  isToday?: boolean;
   variant?: keyof typeof VARIANTS;
 }
 
@@ -40,16 +40,17 @@ export function ZodiacHeroCircle({
   const { glowSize, ringSize, badgeSize, circleGap, rank: rankSize } =
     VARIANTS[variant];
   const glowCenter = glowSize / 2;
-  const label = isToday ? "오늘의 운세" : "그날의 운세";
+  const label =
+    isToday === undefined ? null : isToday ? "오늘의 운세" : "그날의 운세";
 
   return (
     <View style={[styles.hero, variant === "screen" && styles.screen]}>
       <View
         accessible
-        accessibilityLabel={`${label} ${rank}위`}
+        accessibilityLabel={label ? `${label} ${rank}위` : `${rank}위`}
         style={styles.rankGroup}
       >
-        <Text style={styles.label}>{label}</Text>
+        {label && <Text style={styles.label}>{label}</Text>}
         <Text style={[styles.rank, rankSize]}>
           {rank}
           <Text style={styles.rankUnit}> 위</Text>

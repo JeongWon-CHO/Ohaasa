@@ -1,6 +1,5 @@
 import { sourceLabel, standardInfo, usesMezamashi } from '@ohaasa/shared/lib/horoscopePresentation';
 import { MezamashiShareCard } from './MezamashiShareCard';
-import { isTodayHoroscope } from '@ohaasa/shared/lib/horoscopeDate';
 import { forwardRef } from 'react';
 import { Platform, StyleSheet, Text, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -159,10 +158,10 @@ export const ShareCard = forwardRef<View, ShareCardProps>(
             {/* 날짜 */}
             <Text style={styles.header}>✦ {dateLabel} ✦</Text>
 
+            {/* 바로 위에 날짜가 있어 "오늘의 운세" 문구는 생략한다. */}
             <ZodiacHeroCircle
               zodiac={zodiac}
               rank={horoscope.rank}
-              isToday={isTodayHoroscope(horoscope.date)}
               variant="share"
             />
 

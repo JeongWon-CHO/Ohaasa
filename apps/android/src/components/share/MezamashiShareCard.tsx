@@ -3,7 +3,6 @@ import { StyleSheet, Text, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import type { ZodiacInfo } from '@ohaasa/shared/constants/zodiac';
 import type { MezamashiHoroscope } from '@ohaasa/shared/types/mezamashi';
-import { isTodayHoroscope } from '@ohaasa/shared/lib/horoscopeDate';
 
 import { ZodiacHeroCircle } from '@/src/components/final/ZodiacHeroCircle';
 import { colors, gradients } from '@/src/constants/design';
@@ -26,13 +25,10 @@ function InfoRow({ label, value }: { label: string; value: string | null }) {
   );
 }
 
-/** 순위별 추가 항목에 따라 높이를 늘려 전체 내용을 캡처한다. */
+/** 인스타 스토리 비율(9:16)로 고정한다. 1위·12위의 추가 항목은 앱 화면에서만 보여준다. */
 export const MezamashiShareCard = forwardRef<View, MezamashiShareCardProps>(
   function MezamashiShareCard({ horoscope, zodiac, label }, ref) {
     const [, month, day] = horoscope.date.split('-').map(Number);
-    const extra = horoscope.extra_advice_ko ?? horoscope.extra_advice;
-    const person = horoscope.lucky_person_ko ?? horoscope.lucky_person;
-    const menu = horoscope.lucky_menu_ko ?? horoscope.lucky_menu;
 
     return (
       <View ref={ref} style={styles.wrapper} collapsable={false}>
@@ -41,10 +37,10 @@ export const MezamashiShareCard = forwardRef<View, MezamashiShareCardProps>(
             <Text style={styles.date}>
               ✦ {month}월 {day}일 {label} ✦
             </Text>
+            {/* 바로 위에 날짜가 있어 "오늘의 운세" 문구는 생략한다. */}
             <ZodiacHeroCircle
               zodiac={zodiac}
               rank={horoscope.rank}
-              isToday={isTodayHoroscope(horoscope.date)}
               variant="share"
             />
           </View>
@@ -66,22 +62,6 @@ export const MezamashiShareCard = forwardRef<View, MezamashiShareCardProps>(
               value={horoscope.lucky_color_ko ?? horoscope.lucky_color}
             />
           </View>
-
-          {Boolean(extra || person || menu) && (
-            <View style={styles.panel}>
-              <Text style={styles.sectionTitle}>
-                {horoscope.rank === 12
-                  ? '행운을 더하는 작은 실천'
-                  : '좋은 흐름을 이어가세요'}
-              </Text>
-              <InfoRow
-                label={horoscope.rank === 12 ? '행운 행동' : '오늘의 조언'}
-                value={extra}
-              />
-              <InfoRow label="행운의 인물" value={person} />
-              <InfoRow label="행운의 메뉴" value={menu} />
-            </View>
-          )}
         </LinearGradient>
       </View>
     );
@@ -94,7 +74,8 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   card: {
-    minHeight: 640,
+    height: 640,
+    justifyContent: 'center',
     paddingHorizontal: 28,
     paddingVertical: 36,
     gap: 16,
