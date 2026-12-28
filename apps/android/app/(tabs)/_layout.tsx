@@ -55,6 +55,8 @@ export default function TabLayout() {
         headerShown: false,
         tabBarActiveTintColor: colors.apricotDark,
         tabBarInactiveTintColor: colors.textSoft,
+        // 탭이 5개라 글자 크기를 크게 설정하면 "커뮤니티"가 잘린다.
+        tabBarAllowFontScaling: false,
         tabBarLabelStyle: {
           fontSize: 11,
           lineHeight: 14,
@@ -78,6 +80,15 @@ export default function TabLayout() {
         options={{
           title: "오늘",
           tabBarIcon: ({ color }) => <TabBarIcon name="sun-o" color={color} />,
+        }}
+      />
+      <Tabs.Screen
+        name="rankings"
+        options={{
+          title: "순위",
+          tabBarIcon: ({ color }) => (
+            <TabBarIcon name="list-ol" color={color} />
+          ),
         }}
       />
       <Tabs.Screen

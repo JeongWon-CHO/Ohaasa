@@ -43,6 +43,15 @@ export function RankingRow({ horoscope, isMine = false, onPress }: RankingRowPro
 
   return (
     <Pressable
+      accessibilityRole={onPress ? 'button' : undefined}
+      accessibilityLabel={[
+        `${horoscope.rank}위`,
+        zodiac.ko,
+        isMine && '내 별자리',
+        horoscope.advice_ko ?? horoscope.advice,
+      ]
+        .filter(Boolean)
+        .join(', ')}
       onPress={onPress}
       pressRetentionOffset={0}
       style={({ pressed }) => [
